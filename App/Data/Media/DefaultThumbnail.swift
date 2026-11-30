@@ -55,8 +55,8 @@ enum DefaultThumbnail {
 }
 
 extension ArtworkURLResolver {
-    /// The letter-tile URL for `name`, resolved through the same proxy
-    /// fallback every non-thumbnail path takes in `getFileUrl`.
+    /// The letter-tile URL for `name` — a direct, unsigned CDN URL (see the
+    /// system-image branch of `resolve(path:variant:allowedVariants:)`).
     func resolveDefaultThumbnail(name: String?) -> URL? {
         resolve(path: DefaultThumbnail.path(for: name), variant: .md, allowedVariants: nil)
     }

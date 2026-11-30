@@ -36,4 +36,19 @@ struct ArtworkURLResolverTests {
         let url = resolver.resolve(path: path, variant: .sm, allowedVariants: "sm")
         #expect(url?.lastPathComponent == "a.webp")
     }
+
+    /// A new playlist's letter tile used to go through the proxy (an
+    /// authenticated API hop + 302), which is why its cover showed late.
+    @Test func letterTilesLoadStraightFromTheCDN() {
+        let path = DefaultThumbnail.path(for: "Worship")
+        for variant in [ImageVariant.sm, .md] {
+            let url = resolver.resolve(path: path, variant: variant, allowedVariants: "sm,md,lg")
+            #expect(url?.host != AppConfiguration.staging.proxyBaseURL.host)
+            #expect(url?.query == nil)
+            #expect(url?.path == "/hallelujah/system/public/avatars/w.webp")
+        }
+        let fallback = resolver.resolveDefaultThumbnail(name: "Worship")
+        #expect(fallback?.path == "/hallelujah/system/public/avatars/w.webp")
+        #expect(fallback?.query == nil)
+    }
 }

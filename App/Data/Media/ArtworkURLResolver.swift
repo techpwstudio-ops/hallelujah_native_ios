@@ -56,6 +56,19 @@ struct ArtworkURLResolver: Sendable {
     func resolve(path: String?, variant: ImageVariant, allowedVariants: String?) -> URL? {
         guard let path, !path.isEmpty else { return nil }
 
+        // Shared letter tiles (`hallelujah/system/public/avatars/<x>.webp`) —
+        // the cover every new playlist gets — have no `/thumbnail-` segment,
+        // so they used to take the proxy fallback below: an authenticated hop
+        // to the API, a Redis lookup and a 302 before the CDN was asked, on
+        // the proxy's shared per-IP rate limit. That hop is why a just-created
+        // playlist's thumbnail took seconds to appear. CloudFront serves this
+        // prefix unsigned (backend `src/services/ads/assetUrl.service.js`), so
+        // go straight there; the tile has no variants. Mirrors the same change
+        // in `S3Service.getFileUrl`.
+        if isSystemImage(path) {
+            return URL(string: "https://\(cdnHost)/\(path)")
+        }
+
         if path.contains("/thumbnail-") || path.contains("/thumbnails") {
             if let allowedVariants, allowedVariants.contains(variant.rawValue), !isSystemImage(path) {
                 let rewritten = rewritingFileName(in: path, to: "\(variant.rawValue).webp")
