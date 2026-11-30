@@ -14,6 +14,7 @@ struct LibraryHomeView: View {
     @State private var eventBus: RealtimeEventBus = DependencyContainer.current.resolve()
     @State private var contentMenuTarget: ContentMenuTarget?
     @State private var userPlaylistMenuTarget: UserPlaylistMenuTarget?
+    @State private var savedStore: LibrarySavedStore = DependencyContainer.current.resolve()
 
     @Environment(AppNavigationCoordinator.self) private var coordinator
     @Environment(\.scenePhase) private var scenePhase
@@ -74,9 +75,20 @@ struct LibraryHomeView: View {
             Task { await viewModel.silentRefresh() }
         }
         .contentMenu(target: $contentMenuTarget)
-        .userPlaylistMenu(target: $userPlaylistMenuTarget) {
-            Task { await viewModel.refresh() }
+        // An album / season / company playlist removed from the library
+        // (here or anywhere else): drop its row now. The store flips
+        // optimistically, so a failed toggle flips back and is re-fetched.
+        .onChange(of: savedStore.savedKeys) { old, new in
+            viewModel.applySavedKeysChange(removed: old.subtracting(new), added: new.subtracting(old))
         }
+        // Labelled on purpose: an unlabelled trailing closure here binds to
+        // `onDeleted`, so "Remove from library" used to refresh nothing and the
+        // row stayed until the next reload.
+        .userPlaylistMenu(
+            target: $userPlaylistMenuTarget,
+            onDeleted: { Task { await viewModel.refresh() } },
+            onUnfollowed: { id in viewModel.removeItem(id: id) }
+        )
         .toolbar {
             createToolbarItem
         }

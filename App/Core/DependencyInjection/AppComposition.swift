@@ -147,7 +147,17 @@ enum AppComposition {
                 // not keep playing (or stay on the lock screen / CarPlay) under
                 // the sign-in screen. Resolved lazily because `QueueController`
                 // is constructed further below this closure.
-                Task { @MainActor in container.resolveIfRegistered(QueueController.self)?.clear() }
+                //
+                // Every other audio source stops first and is told NOT to hand
+                // the song back: Emet reading a reply (`AIMessageSpeaker`) and
+                // a running ad break both resume the music when they end
+                // normally, and nothing stopped Emet at all before — it kept
+                // reading after sign-out. One Task so the order is fixed.
+                Task { @MainActor in
+                    AIMessageSpeaker.shared.stopForSignOut()
+                    container.resolveIfRegistered(AdPacingController.self)?.stopForSignOut()
+                    container.resolveIfRegistered(QueueController.self)?.clear()
+                }
                 // T26 — tells `RootView` to fall back to the sign-in flow
                 // from wherever it currently is, matching `session.dart`'s
                 // `NavigationService.offAll(AuthenticationPage.routeName)`.

@@ -111,6 +111,14 @@ final class AIMessageSpeaker: NSObject {
         stopUtterance()
     }
 
+    /// Sign-out: stop reading at once and do NOT give the song back. The
+    /// player is being cleared in the same teardown, and resuming it here would
+    /// restart the signed-out user's song under the sign-in screen.
+    func stopForSignOut() {
+        musicHold.forget()
+        stopUtterance(resumeMusic: false)
+    }
+
     // MARK: - Private
 
     private func stopUtterance(resumeMusic: Bool = true) {

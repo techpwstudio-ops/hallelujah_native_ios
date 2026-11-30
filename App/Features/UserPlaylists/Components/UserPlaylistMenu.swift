@@ -18,12 +18,18 @@ extension View {
     /// "Add to library"/"Remove from library" (confirmed on removal) for
     /// everyone else. `onChanged` fires after a follow change (a visibility
     /// change is posted as `userPlaylistVisibilityDidChange` instead);
-    /// `onUnfollowed` after a successful unfollow (the detail page pops).
+    /// `onUnfollowed` after a successful unfollow, with the playlist's id (the
+    /// detail page pops; the Library drops that row at once, as Dart's
+    /// `LibraryItemsListRowChangedEvent(added: false)` does).
+    ///
+    /// Pass every callback by label: an unlabelled trailing closure binds to
+    /// `onDeleted`, which is how the Library's refresh once ran only on delete
+    /// and never on "Remove from library".
     func userPlaylistMenu(
         target: Binding<UserPlaylistMenuTarget?>,
         onDeleted: (() -> Void)? = nil,
         onChanged: (() -> Void)? = nil,
-        onUnfollowed: (() -> Void)? = nil
+        onUnfollowed: ((String) -> Void)? = nil
     ) -> some View {
         modifier(UserPlaylistMenuPresenter(target: target, onDeleted: onDeleted, onChanged: onChanged, onUnfollowed: onUnfollowed))
     }
@@ -33,7 +39,7 @@ private struct UserPlaylistMenuPresenter: ViewModifier {
     @Binding var target: UserPlaylistMenuTarget?
     let onDeleted: (() -> Void)?
     let onChanged: (() -> Void)?
-    let onUnfollowed: (() -> Void)?
+    let onUnfollowed: ((String) -> Void)?
 
     @State private var pendingDelete: UserPlaylistMenuTarget?
     @State private var pendingUnfollow: UserPlaylistMenuTarget?
@@ -139,8 +145,8 @@ extension UserPlaylistMenuPresenter {
             onChanged?()
         case .unfollowed(let message):
             toastCenter.show(message)
+            onUnfollowed?(target.id)
             onChanged?()
-            onUnfollowed?()
         case .failed(let message):
             toastCenter.show(message)
         }

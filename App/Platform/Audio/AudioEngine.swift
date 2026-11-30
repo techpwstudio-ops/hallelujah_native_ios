@@ -101,8 +101,21 @@ final class AudioEngine {
     /// source state and drives these; this engine knows nothing about those
     /// types, only these two narrow signals, matching the split this file's
     /// own top-level doc comment already called for.
-    var repeatOneActive = false
-    var repeatAllActive = false
+    /// Changing it re-splices the resident ahead-window: under repeat-one
+    /// every ahead slot is a copy of the current song, otherwise the next
+    /// songs. Without the re-splice, turning Loop on kept the next songs
+    /// queued (the song didn't loop), and turning it off kept the copies
+    /// queued — the song repeated twice more, then a song was skipped.
+    private(set) var repeatOneActive = false
+    private(set) var repeatAllActive = false
+
+    func setRepeat(one: Bool, all: Bool) {
+        let oneChanged = one != repeatOneActive
+        repeatOneActive = one
+        repeatAllActive = all
+        guard oneChanged, currentSong != nil else { return }
+        Task { await fillAheadWindow() }
+    }
     var onQueueExhausted: (() async -> Void)?
 
     /// A song that plays again and again with no other song between its plays:
@@ -129,6 +142,15 @@ final class AudioEngine {
     /// `topUpWindow` must not read that swap as an advance (no
     /// `onSongChanged`, so no ad-pacing tick; Dart's `suppressBlocUpdates`).
     @ObservationIgnored private weak var reloadedItem: AVPlayerItem?
+
+    /// The item `loadCurrentAndAheadItems` just made current. Its own
+    /// `currentItem` change reaches `topUpWindow`, which must not announce
+    /// it a second time.
+    @ObservationIgnored private weak var freshlyLoadedItem: AVPlayerItem?
+
+    /// Songs with no playable source; the ahead-window steps over them.
+    /// Cleared on every fresh `play`.
+    private var unresolvableSongIDs: Set<String> = []
 
     private static let residentWindowAhead = 2
 
@@ -192,6 +214,7 @@ final class AudioEngine {
         logicalQueue = queue
         logicalIndex = index
         retriedViaProxy.removeAll()
+        unresolvableSongIDs.removeAll()
         await loadCurrentAndAheadItems()
         activateSessionAndPlay()
     }
@@ -205,21 +228,23 @@ final class AudioEngine {
     /// changes (skip/jump), where restarting from position 0 is correct
     /// because it's a different song.
     func adoptQueue(_ queue: [Song], currentIndex: Int) async {
-        guard queue.indices.contains(currentIndex) else { return }
-        guard queue[currentIndex].id == currentSong?.id else {
-            // Defensive fallback — shouldn't happen given the caller's own
-            // invariant, but a full reload is still correct if it does.
+        // The song actually playing decides where we are, not the caller's
+        // index: the engine can auto-advance a moment before the caller has
+        // caught up, and trusting a stale index here restarted the previous
+        // song (adding a second playlist right at a track change did it).
+        let resolvedIndex = currentSong.flatMap { Self.index(of: $0.id, in: queue, near: currentIndex) }
+        guard let resolvedIndex else {
+            // The current song is no longer in the queue at all: start the
+            // given position fresh.
+            guard queue.indices.contains(currentIndex) else { return }
             await play(queue: queue, startAt: currentIndex)
             return
         }
         logicalQueue = queue
-        logicalIndex = currentIndex
-
-        for item in player.items().dropFirst() {
-            player.remove(item)
-            itemSongIDs[ObjectIdentifier(item)] = nil
-        }
-        await appendAheadItems(afterLogicalIndex: currentIndex)
+        logicalIndex = resolvedIndex
+        // Rebuilt against the new order; `fillAheadWindow` drops ahead
+        // items that no longer match and keeps any that still do.
+        await fillAheadWindow()
     }
 
     /// `reloadSourcesAtCurrentPosition` (`audio_service.dart:1735-1779`):
@@ -238,12 +263,9 @@ final class AudioEngine {
             guard let item = await makePlayerItem(for: song), currentSong?.id == song.id else { return }
             swapInReloadedItem(item, songID: song.id)
         } else {
-            for item in player.items().dropFirst() {
-                player.remove(item)
-                itemSongIDs[ObjectIdentifier(item)] = nil
-            }
+            removeAheadItems()
         }
-        await appendAheadItems(afterLogicalIndex: logicalIndex)
+        await fillAheadWindow()
     }
 
     /// Synchronous on purpose: from an `async` context `player.seek(to:)`
@@ -317,7 +339,7 @@ final class AudioEngine {
         // A paused rebuild gets no `timeControlStatus` change to clear
         // `.loading`.
         if !resume { status = .paused }
-        await appendAheadItems(afterLogicalIndex: logicalIndex)
+        await fillAheadWindow()
     }
 
     func pause() {
@@ -600,6 +622,7 @@ final class AudioEngine {
         itemSongIDs.removeAll()
         player.insert(item, after: nil)
         itemSongIDs[ObjectIdentifier(item)] = currentSongToLoad.id
+        freshlyLoadedItem = item
         currentSong = currentSongToLoad
         onSongChanged?(currentSongToLoad)
         currentItemDuration = nil
@@ -610,82 +633,118 @@ final class AudioEngine {
         keyValueStore.setString(currentSongToLoad.id, forKey: Self.lastSongIDKey)
         keyValueStore.setString("0", forKey: Self.lastSongPositionMSKey)
 
-        await appendAheadItems(afterLogicalIndex: logicalIndex)
+        await fillAheadWindow()
     }
 
-    /// Ahead-slot song selection: normally `logicalQueue[index+1...]`, but
-    /// under repeat-one every ahead slot is a fresh copy of the CURRENT
-    /// song rather than the next one — `AVQueuePlayer`'s own auto-advance
-    /// into a duplicate of the current song is indistinguishable from
-    /// looping it in place, so this needs no `actionAtItemEnd`/manual-advance
-    /// trickery to get single-item repeat working. `topUpWindow`'s existing
-    /// index-resolution (matching `currentItem`'s song id back to a
-    /// `logicalQueue` index) already handles this correctly too: it
-    /// resolves to the same `logicalIndex` every time a duplicate of the
-    /// current song becomes current, so the "index" never actually moves
-    /// while repeat-one stays engaged for that song.
-    private func appendAheadItems(afterLogicalIndex index: Int) async {
-        var appended = 0
-        var aheadIndex = index + 1
-        while appended < Self.residentWindowAhead {
-            let aheadSong: Song
-            if repeatOneActive {
-                aheadSong = logicalQueue[index]
-            } else if aheadIndex < logicalQueue.count {
-                aheadSong = logicalQueue[aheadIndex]
-            } else {
-                return
+    /// The songs that should sit behind the current item, in order: under
+    /// repeat-one, copies of the CURRENT song (`AVQueuePlayer` advancing into
+    /// a duplicate is indistinguishable from looping it in place; `topUpWindow`
+    /// resolves each copy back to the same `logicalIndex`), otherwise
+    /// `logicalQueue[logicalIndex+1...]`, stepping over songs with no source.
+    private func desiredAheadSongs() -> [Song] {
+        guard logicalQueue.indices.contains(logicalIndex) else { return [] }
+        if repeatOneActive {
+            return Array(repeating: logicalQueue[logicalIndex], count: Self.residentWindowAhead)
+        }
+        var songs: [Song] = []
+        var index = logicalIndex + 1
+        while songs.count < Self.residentWindowAhead, index < logicalQueue.count {
+            let song = logicalQueue[index]
+            if !unresolvableSongIDs.contains(song.id) { songs.append(song) }
+            index += 1
+        }
+        return songs
+    }
+
+    /// Where `songID` sits in `songs`, searching forward from `near` first.
+    /// A playlist can hold the same song twice; a plain `firstIndex` sent an
+    /// advance into the second copy back to the first one, and the songs in
+    /// between played again.
+    static func index(of songID: String, in songs: [Song], near: Int) -> Int? {
+        let start = min(max(near, 0), songs.count)
+        return songs[start...].firstIndex(where: { $0.id == songID })
+            ?? songs.firstIndex(where: { $0.id == songID })
+    }
+
+    private func removeAheadItems(from offset: Int = 0) {
+        for item in player.items().dropFirst(1 + offset) {
+            player.remove(item)
+            itemSongIDs[ObjectIdentifier(item)] = nil
+        }
+    }
+
+    /// Brings the resident items behind the current one in line with
+    /// `desiredAheadSongs()`: keeps the matching prefix, drops anything
+    /// after the first mismatch, and appends what is missing.
+    ///
+    /// Idempotent and safe to run concurrently, which is the point. It used
+    /// to be two routines — "append two after a fresh load" and "top up one
+    /// per advance, at `newIndex + residentCount`" — and a fresh load ran
+    /// both at once (its own `currentItem` change fires the top-up while the
+    /// load is still awaiting its ahead items). Both appended the next song,
+    /// so it played twice, and the `+ residentCount` arithmetic then counted
+    /// the duplicate and skipped a song further on. Every iteration here
+    /// re-reads the player after its `await`, so a slot another caller has
+    /// already filled is never filled twice.
+    private func fillAheadWindow() async {
+        while true {
+            guard player.currentItem != nil else { return }
+            let desired = desiredAheadSongs()
+            let residentIDs = player.items().dropFirst().map { itemSongIDs[ObjectIdentifier($0)] }
+            let matching = zip(residentIDs, desired).prefix(while: { $0.0 == $0.1.id }).count
+            if matching < residentIDs.count {
+                removeAheadItems(from: matching)
             }
-            if let aheadItem = await makePlayerItem(for: aheadSong) {
-                player.insert(aheadItem, after: player.items().last)
-                itemSongIDs[ObjectIdentifier(aheadItem)] = aheadSong.id
+            guard matching < desired.count else { return }
+
+            let song = desired[matching]
+            guard let item = await makePlayerItem(for: song) else {
+                if repeatOneActive { return }
+                // No source: step over it, as the window always has.
+                unresolvableSongIDs.insert(song.id)
+                continue
             }
-            aheadIndex += 1
-            appended += 1
+            // Re-check after the await: the queue, the current song or the
+            // window may have moved on, or another fill filled this slot.
+            let nowDesired = desiredAheadSongs()
+            let nowResident = player.items().dropFirst().map { itemSongIDs[ObjectIdentifier($0)] }
+            let nowMatching = zip(nowResident, nowDesired).prefix(while: { $0.0 == $0.1.id }).count
+            guard player.currentItem != nil,
+                  nowMatching == nowResident.count,
+                  nowMatching < nowDesired.count,
+                  nowDesired[nowMatching].id == song.id
+            else { continue }
+            player.insert(item, after: player.items().last)
+            itemSongIDs[ObjectIdentifier(item)] = song.id
         }
     }
 
     /// Called whenever `AVQueuePlayer.currentItem` changes (playback
-    /// advancing into the next resident item), to keep the window topped up
-    /// by one more item ahead. `AVQueuePlayer` auto-removes a finished item
+    /// advancing into the next resident item): follows the advance, then
+    /// tops the window back up. `AVQueuePlayer` auto-removes a finished item
     /// once it moves past it, so there's no matching "trim" step needed here.
     private func topUpWindow() async {
         guard let currentItem = player.currentItem,
-              currentItem !== reloadedItem,
               let songID = itemSongIDs[ObjectIdentifier(currentItem)],
-              let newIndex = logicalQueue.firstIndex(where: { $0.id == songID })
+              let newIndex = Self.index(of: songID, in: logicalQueue, near: logicalIndex)
         else { return }
 
-        logicalIndex = newIndex
-        currentSong = logicalQueue[newIndex]
-        onSongChanged?(logicalQueue[newIndex])
-        currentItemDuration = nil
-        // A new item is current: an earlier item's failure no longer applies.
-        if case .failed = status {
-            status = player.timeControlStatus == .paused ? .paused : .loading
-            applyTimeControlStatus(player.timeControlStatus)
+        // A same-song swap (quality reload, proxy retry) or the item a fresh
+        // load just made current: already announced, not an advance.
+        let isAdvance = currentItem !== reloadedItem && currentItem !== freshlyLoadedItem
+        if isAdvance {
+            freshlyLoadedItem = nil
+            logicalIndex = newIndex
+            currentSong = logicalQueue[newIndex]
+            onSongChanged?(logicalQueue[newIndex])
+            currentItemDuration = nil
+            // A new item is current: an earlier item's failure no longer applies.
+            if case .failed = status {
+                status = player.timeControlStatus == .paused ? .paused : .loading
+                applyTimeControlStatus(player.timeControlStatus)
+            }
         }
-
-        let residentCount = player.items().count
-        if repeatOneActive {
-            // Every ahead slot already holds a copy of the current song;
-            // top up exactly one more to replace the one that just became
-            // current, same as the normal path below but without advancing
-            // past `newIndex`.
-            let repeatSong = logicalQueue[newIndex]
-            guard let repeatItem = await makePlayerItem(for: repeatSong) else { return }
-            player.insert(repeatItem, after: player.items().last)
-            itemSongIDs[ObjectIdentifier(repeatItem)] = repeatSong.id
-            return
-        }
-
-        let nextLogicalIndex = newIndex + residentCount
-        guard nextLogicalIndex < logicalQueue.count else { return }
-
-        let nextSong = logicalQueue[nextLogicalIndex]
-        guard let nextItem = await makePlayerItem(for: nextSong) else { return }
-        player.insert(nextItem, after: player.items().last)
-        itemSongIDs[ObjectIdentifier(nextItem)] = nextSong.id
+        await fillAheadWindow()
     }
 
     /// `AVQueuePlayer.currentItem` becomes `nil` once the final resident
@@ -872,6 +931,7 @@ final class AudioEngine {
         // Carry on where it broke off: a stream refused mid-song used to
         // restart the song from the beginning.
         let position = currentPosition
+        reloadedItem = retryItem
         player.replaceCurrentItem(with: retryItem)
         if position > 1 {
             seekSynchronously(to: position)

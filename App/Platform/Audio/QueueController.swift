@@ -84,8 +84,7 @@ final class QueueController {
         if let stored = keyValueStore.string(forKey: Self.repeatModeKey), let restored = RepeatMode(rawValue: stored) {
             repeatMode = restored
         }
-        engine.repeatOneActive = (repeatMode == .one)
-        engine.repeatAllActive = (repeatMode == .all)
+        engine.setRepeat(one: repeatMode == .one, all: repeatMode == .all)
         engine.onQueueExhausted = { [weak self] in
             await self?.handleQueueExhausted()
         }
@@ -118,7 +117,7 @@ final class QueueController {
     private func syncIndexToEngine() {
         guard let songID = engine.currentSong?.id, var current = queue,
               current.currentSong?.id != songID,
-              let index = current.songs.firstIndex(where: { $0.id == songID })
+              let index = AudioEngine.index(of: songID, in: current.songs, near: current.currentIndex)
         else { return }
         current.currentIndex = index
         queue = current
@@ -174,6 +173,9 @@ final class QueueController {
     /// songs start playing from the first.
     @discardableResult
     func addToQueue(_ songs: [Song], source: QueueAttribution) async -> Int {
+        // The engine may have auto-advanced a moment ago without this queue
+        // catching up yet; edit against the song actually playing.
+        syncIndexToEngine()
         guard var current = queue else {
             guard !songs.isEmpty else { return 0 }
             await play(songs: songs, startIndex: 0, source: source)
@@ -213,6 +215,7 @@ final class QueueController {
     /// shuffled tail behind the pinned current song; there's no surviving
     /// "past" vs "future" partition once shuffled.
     func toggleShuffle() async {
+        syncIndexToEngine()
         guard var current = queue else {
             isShuffled.toggle()
             return
@@ -249,8 +252,10 @@ final class QueueController {
     func cycleRepeatMode() {
         repeatMode = repeatMode.next
         keyValueStore.setString(repeatMode.rawValue, forKey: Self.repeatModeKey)
-        engine.repeatOneActive = (repeatMode == .one)
-        engine.repeatAllActive = (repeatMode == .all)
+        // Also re-splices what is queued behind the current song in the
+        // engine, so the change applies to this song, not two songs later.
+        engine.setRepeat(one: repeatMode == .one, all: repeatMode == .all)
+        prewarmHandoff()
     }
 
     // MARK: - Reorder
@@ -265,6 +270,7 @@ final class QueueController {
     /// matches Dart's own identical gap (its `_unshuffledQueue` cache has
     /// the same blind spot), not a native regression.
     func reorder(from oldIndex: Int, to newIndex: Int) async {
+        syncIndexToEngine()
         guard var current = queue, current.songs.indices.contains(oldIndex), current.songs.indices.contains(newIndex) else { return }
         let currentSongID = current.currentSong?.id
         let item = current.songs.remove(at: oldIndex)
@@ -289,6 +295,10 @@ final class QueueController {
             // recommendation. They asked for the next song, so silence is
             // announced (`announceEmpty: true`).
             handOffToRelatedContent(announceEmpty: true)
+            return
+        }
+        if isShuffled, target <= current.currentIndex {
+            await startNextShuffledLap()
             return
         }
         queue?.currentIndex = target
@@ -381,8 +391,36 @@ final class QueueController {
         // repeat-all wrap to a DIFFERENT song at index 0 is ordinary queue
         // navigation, not a loop.
         if current.songs.count == 1 { onLoopRestart?() }
+        if isShuffled {
+            await startNextShuffledLap()
+            return
+        }
         queue?.currentIndex = 0
         await engine.play(queue: current.songs, startAt: 0)
+    }
+
+    /// Repeat-all under shuffle used to wrap back to index 0 of the SAME
+    /// shuffled list, so every lap replayed the identical order. With a few
+    /// downloads, that is just the same songs in the same order again, and
+    /// it does not sound like shuffle at all. Each lap now gets a fresh order.
+    private func startNextShuffledLap() async {
+        guard var current = queue, !current.songs.isEmpty else { return }
+        let justPlayed = current.currentSong?.id
+        current.songs = Self.nextShuffleLap(current.songs, justPlayedID: justPlayed)
+        current.currentIndex = 0
+        queue = current
+        await engine.play(queue: current.songs, startAt: 0)
+    }
+
+    /// A new order for the next lap. The song that just played goes LAST, so
+    /// the lap never opens by replaying it, and Previous from the new first
+    /// song (which wraps under repeat-all) still lands on it.
+    static func nextShuffleLap(_ songs: [Song], justPlayedID: String?) -> [Song] {
+        guard songs.count > 1 else { return songs }
+        guard let id = justPlayedID, let last = songs.first(where: { $0.id == id }) else {
+            return songs.shuffled()
+        }
+        return songs.filter { $0.id != id }.shuffled() + [last]
     }
 
     // MARK: - Hand-off
