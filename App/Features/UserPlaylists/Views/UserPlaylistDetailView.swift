@@ -97,7 +97,7 @@ struct UserPlaylistDetailView: View {
             target: $menuTarget,
             onDeleted: { coordinator.pop() },
             onChanged: { Task { await viewModel.refresh() } },
-            onUnfollowed: { coordinator.pop() }
+            onUnfollowed: { _ in coordinator.pop() }
         )
         .appSheet(isPresented: $isSharePresented, detents: [.large]) {
             if let playlist {
