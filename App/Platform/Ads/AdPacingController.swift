@@ -474,6 +474,23 @@ final class AdPacingController {
         engine.resume()
     }
 
+    /// Sign-out: end any running break WITHOUT resuming the song it held
+    /// (`endAdBreak` resumes, which would restart playback under the sign-in
+    /// screen). The queue is cleared right after this in the same teardown.
+    func stopForSignOut() {
+        stopAdPlayback()
+        companionAd = nil
+        showCompanionBanner = false
+        isAdBreak = false
+        currentAd = nil
+        adPosition = 0
+        adTotalDuration = 0
+        adSkipUnlocksAt = nil
+        progress = AdBreakProgress()
+        pauseState = AdPauseState()
+        engine.isPlaybackHeld = false
+    }
+
     private func stopAdPlayback() {
         breakGeneration += 1
         statusObservation?.invalidate()
