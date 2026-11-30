@@ -217,7 +217,10 @@ struct DownloadsView: View {
             if audioEngine.status == .playing { audioEngine.pause() } else { audioEngine.resume() }
             return
         }
-        play(startIndex: 0)
+        // With shuffle on, the queue keeps the start song at its head, so
+        // always passing 0 opened every shuffled "play all" on the same track.
+        let count = completedVisibleSongs.count
+        play(startIndex: queueController.isShuffled && count > 0 ? Int.random(in: 0..<count) : 0)
     }
 
     private func play(song: Song) {

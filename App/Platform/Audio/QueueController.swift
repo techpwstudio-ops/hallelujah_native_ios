@@ -297,6 +297,10 @@ final class QueueController {
             handOffToRelatedContent(announceEmpty: true)
             return
         }
+        if isShuffled, target <= current.currentIndex {
+            await startNextShuffledLap()
+            return
+        }
         queue?.currentIndex = target
         await engine.play(queue: current.songs, startAt: target)
     }
@@ -387,8 +391,36 @@ final class QueueController {
         // repeat-all wrap to a DIFFERENT song at index 0 is ordinary queue
         // navigation, not a loop.
         if current.songs.count == 1 { onLoopRestart?() }
+        if isShuffled {
+            await startNextShuffledLap()
+            return
+        }
         queue?.currentIndex = 0
         await engine.play(queue: current.songs, startAt: 0)
+    }
+
+    /// Repeat-all under shuffle used to wrap back to index 0 of the SAME
+    /// shuffled list, so every lap replayed the identical order. With a few
+    /// downloads, that is just the same songs in the same order again, and
+    /// it does not sound like shuffle at all. Each lap now gets a fresh order.
+    private func startNextShuffledLap() async {
+        guard var current = queue, !current.songs.isEmpty else { return }
+        let justPlayed = current.currentSong?.id
+        current.songs = Self.nextShuffleLap(current.songs, justPlayedID: justPlayed)
+        current.currentIndex = 0
+        queue = current
+        await engine.play(queue: current.songs, startAt: 0)
+    }
+
+    /// A new order for the next lap. The song that just played goes LAST, so
+    /// the lap never opens by replaying it, and Previous from the new first
+    /// song (which wraps under repeat-all) still lands on it.
+    static func nextShuffleLap(_ songs: [Song], justPlayedID: String?) -> [Song] {
+        guard songs.count > 1 else { return songs }
+        guard let id = justPlayedID, let last = songs.first(where: { $0.id == id }) else {
+            return songs.shuffled()
+        }
+        return songs.filter { $0.id != id }.shuffled() + [last]
     }
 
     // MARK: - Hand-off
