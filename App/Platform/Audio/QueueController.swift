@@ -84,8 +84,7 @@ final class QueueController {
         if let stored = keyValueStore.string(forKey: Self.repeatModeKey), let restored = RepeatMode(rawValue: stored) {
             repeatMode = restored
         }
-        engine.repeatOneActive = (repeatMode == .one)
-        engine.repeatAllActive = (repeatMode == .all)
+        engine.setRepeat(one: repeatMode == .one, all: repeatMode == .all)
         engine.onQueueExhausted = { [weak self] in
             await self?.handleQueueExhausted()
         }
@@ -118,7 +117,7 @@ final class QueueController {
     private func syncIndexToEngine() {
         guard let songID = engine.currentSong?.id, var current = queue,
               current.currentSong?.id != songID,
-              let index = current.songs.firstIndex(where: { $0.id == songID })
+              let index = AudioEngine.index(of: songID, in: current.songs, near: current.currentIndex)
         else { return }
         current.currentIndex = index
         queue = current
@@ -174,6 +173,9 @@ final class QueueController {
     /// songs start playing from the first.
     @discardableResult
     func addToQueue(_ songs: [Song], source: QueueAttribution) async -> Int {
+        // The engine may have auto-advanced a moment ago without this queue
+        // catching up yet; edit against the song actually playing.
+        syncIndexToEngine()
         guard var current = queue else {
             guard !songs.isEmpty else { return 0 }
             await play(songs: songs, startIndex: 0, source: source)
@@ -213,6 +215,7 @@ final class QueueController {
     /// shuffled tail behind the pinned current song; there's no surviving
     /// "past" vs "future" partition once shuffled.
     func toggleShuffle() async {
+        syncIndexToEngine()
         guard var current = queue else {
             isShuffled.toggle()
             return
@@ -249,8 +252,10 @@ final class QueueController {
     func cycleRepeatMode() {
         repeatMode = repeatMode.next
         keyValueStore.setString(repeatMode.rawValue, forKey: Self.repeatModeKey)
-        engine.repeatOneActive = (repeatMode == .one)
-        engine.repeatAllActive = (repeatMode == .all)
+        // Also re-splices what is queued behind the current song in the
+        // engine, so the change applies to this song, not two songs later.
+        engine.setRepeat(one: repeatMode == .one, all: repeatMode == .all)
+        prewarmHandoff()
     }
 
     // MARK: - Reorder
@@ -265,6 +270,7 @@ final class QueueController {
     /// matches Dart's own identical gap (its `_unshuffledQueue` cache has
     /// the same blind spot), not a native regression.
     func reorder(from oldIndex: Int, to newIndex: Int) async {
+        syncIndexToEngine()
         guard var current = queue, current.songs.indices.contains(oldIndex), current.songs.indices.contains(newIndex) else { return }
         let currentSongID = current.currentSong?.id
         let item = current.songs.remove(at: oldIndex)
