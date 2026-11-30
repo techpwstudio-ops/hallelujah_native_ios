@@ -121,7 +121,22 @@ final class StoreKitPurchaseManager {
             throw PurchaseError.iapUnavailable
         }
 
-        let order = try await subscriptionRepository.createPaymentRequest(planId: plan.id)
+        let order: PaymentOrder
+        switch try await subscriptionRepository.createPaymentRequest(planId: plan.id) {
+        case let .order(created):
+            order = created
+        case let .reactivated(membership, message):
+            // Nothing to buy: the server turned a cancelled web plan back on.
+            // Same as Dart's `createOrder` 201 branch: store the membership
+            // and toast the server's message. No StoreKit sheet opens.
+            if let membership {
+                await membershipStore.setMembership(membership)
+            }
+            if let message, !message.isEmpty {
+                ToastCenter.shared.show(message)
+            }
+            return membership
+        }
         guard let productID = order.providerPlanId else {
             throw PurchaseError.productUnavailable
         }

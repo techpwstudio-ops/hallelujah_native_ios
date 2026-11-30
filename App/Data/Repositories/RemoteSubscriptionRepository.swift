@@ -21,13 +21,21 @@ final class RemoteSubscriptionRepository: SubscriptionRepository {
         return decoded.data
     }
 
-    func createPaymentRequest(planId: String) async throws -> PaymentOrder {
+    func createPaymentRequest(planId: String) async throws -> PaymentRequestResult {
         let response = try await client.send(.createPaymentRequest(planId: planId, provider: "APPLE"))
-        guard response.statusCode == 200 else {
+        switch response.statusCode {
+        case 200:
+            let decoded = try JSONDecoder().decode(PaymentOrderResponse.self, from: response.data)
+            return .order(decoded.data)
+        case 201:
+            // Reactivated server-side. A membership that fails to decode must
+            // not turn a success into an error; the foreground refresh
+            // corrects it.
+            let decoded = try? JSONDecoder().decode(PaymentVerifyResponse.self, from: response.data)
+            return .reactivated(decoded?.data, message: decoded?.message)
+        default:
             throw SubscriptionError(statusCode: response.statusCode, data: response.data)
         }
-        let decoded = try JSONDecoder().decode(PaymentOrderResponse.self, from: response.data)
-        return decoded.data
     }
 
     func verifyPurchase(orderId: String, receiptData: String) async throws -> Membership? {

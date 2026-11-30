@@ -21,8 +21,10 @@ protocol SubscriptionRepository: Sendable {
     /// rail on this build (Razorpay/Google are other platforms' concern).
     /// The result's `providerPlanId` is what StoreKit actually buys
     /// against, not the plan's own copy of that field (see
-    /// `PaymentOrder`'s doc comment).
-    func createPaymentRequest(planId: String) async throws -> PaymentOrder
+    /// `PaymentOrder`'s doc comment). `.reactivated` means the server
+    /// turned a cancelled web plan back on instead, with nothing to buy (see
+    /// `PaymentRequestResult`).
+    func createPaymentRequest(planId: String) async throws -> PaymentRequestResult
 
     /// `PaymentService._verifyCore` — verifies a completed StoreKit
     /// transaction against the order created above. `receiptData` is the

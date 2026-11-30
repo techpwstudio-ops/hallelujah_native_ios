@@ -29,6 +29,10 @@ struct AppShellView: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Set on `.background`, consumed on the next `.active`.
+    @State private var wasBackgrounded = false
+    @State private var lastMembershipRefresh: Date?
+
     var body: some View {
         // The system `TabView` tab bar: real Liquid Glass on iOS 26 (the look
         // Flutter embeds natively), the standard translucent bar below. The
@@ -103,7 +107,12 @@ struct AppShellView: View {
                 networkStatus.resume()
                 audioEngine.handleDidBecomeActive()
                 reviewPrompt.onForeground()
+                if wasBackgrounded {
+                    wasBackgrounded = false
+                    refreshMembershipAfterBackground()
+                }
             case .background:
+                wasBackgrounded = true
                 networkStatus.suspend()
                 audioEngine.persistPlaybackPosition()
             default: break
@@ -112,6 +121,25 @@ struct AppShellView: View {
         .fullScreenCover(item: $coordinator.presentedFullScreen) { destination in
             FullScreenDestinationView(destination: destination, playerTransitionNamespace: playerTransitionNamespace)
                 .environment(coordinator)
+        }
+    }
+
+    /// Re-reads `/users/me` when the app returns from the background, so a
+    /// subscription cancelled, renewed or refunded in the App Store shows
+    /// without a relaunch. At most once a minute, signed-in users only. Only a
+    /// real background return triggers it: the StoreKit purchase sheet takes
+    /// the app to `.inactive`, never `.background`, so this cannot race a
+    /// purchase verify.
+    private func refreshMembershipAfterBackground() {
+        let now = Date()
+        if let last = lastMembershipRefresh, now.timeIntervalSince(last) < 60 { return }
+        lastMembershipRefresh = now
+        Task {
+            guard let store = DependencyContainer.current.resolveIfRegistered(CurrentUserStore.self),
+                  await store.user != nil,
+                  let repository = DependencyContainer.current.resolveIfRegistered((any AuthRepository).self)
+            else { return }
+            _ = try? await repository.fetchCurrentUser()
         }
     }
 }
