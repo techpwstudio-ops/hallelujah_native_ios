@@ -113,17 +113,25 @@ final class BibleOfflineDownloadService {
         return result
     }
 
-    /// `ensureDefaultLanguageCached`: caches the user's saved Bible language
-    /// (else English) right after login so offline reading works without being
-    /// asked. No-ops when it is already saved, already downloading or offline;
-    /// runs silently.
+    /// The default offline Bible: English is always cached silently after
+    /// login so offline reading works without being asked. This is deliberately
+    /// NOT the user's saved Bible language — other languages are cached only
+    /// when the user changes to them (`cacheLanguageAfterChange`) or taps the
+    /// download button. No-ops when already saved, downloading or offline.
     func ensureDefaultLanguageCached() async {
-        var language = "English"
-        if let userStore = DependencyContainer.current.resolveIfRegistered(CurrentUserStore.self),
-           let saved = await userStore.user?.bibleLanguage?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !saved.isEmpty {
-            language = saved
-        }
+        await cacheSilentlyIfOnline("English")
+    }
+
+    /// Called when the user switches the Bible language in the reader: makes
+    /// that language available offline without being asked again. Only the
+    /// language picker calls this — never a screen merely appearing.
+    func cacheLanguageAfterChange(_ language: String) async {
+        let trimmed = language.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        await cacheSilentlyIfOnline(trimmed)
+    }
+
+    private func cacheSilentlyIfOnline(_ language: String) async {
         if isLanguageDownloaded(language) || isDownloading(language) { return }
         // The live status, not a freshly resolved monitor: the container hands
         // out a new, never-started `ReachabilityMonitoring` per resolve, and

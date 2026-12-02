@@ -102,8 +102,10 @@ struct ReaderView: View {
         .preferredColorScheme(.dark)
         .toolbar(.hidden, for: .navigationBar)
         .task { await viewModel.loadIfNeeded() }
-        // `OurSession` caches the default Bible language silently after login.
-        .task { await offlineService.ensureDefaultLanguageCached() }
+        // No download here: this runs every time the Bible tab appears, which
+        // started a download when the user came back from (or went on to) Ask
+        // Emet. English is cached once at login (`AppSessionBootstrap`) and a
+        // language is cached when the user changes to it (language picker).
         // A verse-of-day tap/push/deep link can set `pendingTarget` before or
         // after the book list has loaded, so both orderings are watched.
         .onChange(of: viewModel.state) { _, _ in consumePendingTarget() }
@@ -654,6 +656,8 @@ struct ReaderView: View {
                 showMenu = false
                 // `OurSession.changeReadLanguage`: persist on the account, fire-and-forget.
                 Task { await ReadLanguageSaver().save(language: language) }
+                // Changing language makes it available offline (silent).
+                Task { await offlineService.cacheLanguageAfterChange(language) }
                 viewModel.select(language: language)
             }
             .transition(Self.menuPushTransition)
