@@ -9,16 +9,23 @@ enum UserFacingError {
     static var offline: String { String(localized: "No internet connection. Please check your connection and try again.") }
     static var timedOut: String { String(localized: "The request timed out. Please try again.") }
 
+    /// `isOnline` is the path monitor's verdict; the overload without it reads
+    /// `ReachabilityBroadcast` on the main actor.
+    @MainActor
     static func message(for error: Error) -> String {
+        message(for: error, isOnline: ReachabilityBroadcast.shared.isOnline)
+    }
+
+    static func message(for error: Error, isOnline: Bool) -> String {
         if error is CancellationError { return "" }
 
         if let apiError = error as? APIError {
             switch apiError {
-            case let .transport(urlError): return message(for: urlError)
+            case let .transport(urlError): return message(for: urlError, isOnline: isOnline)
             case .decoding, .invalidResponse: return generic
             }
         }
-        if let urlError = error as? URLError { return message(for: urlError) }
+        if let urlError = error as? URLError { return message(for: urlError, isOnline: isOnline) }
 
         // Only trust a description the type deliberately wrote for people.
         if error is LocalizedError, !error.localizedDescription.isEmpty,
@@ -36,7 +43,10 @@ enum UserFacingError {
         return error is URLError
     }
 
-    private static func message(for urlError: URLError) -> String {
+    private static func message(for urlError: URLError, isOnline: Bool) -> String {
+        if urlError.code == .cancelled { return "" }
+        // Offline, a timeout or an unreachable host is still "no internet".
+        if !isOnline { return offline }
         switch urlError.code {
         case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
             return offline

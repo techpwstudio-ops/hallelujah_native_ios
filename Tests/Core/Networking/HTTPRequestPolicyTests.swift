@@ -67,6 +67,13 @@ struct HTTPRequestPolicyTests {
         #expect(HTTPRequestPolicy.transportToast(for: URLError(.timedOut)) == "Connection timeout. Please try again.")
     }
 
+    @Test func offlineDeviceNeverGetsTheTimeoutToast() {
+        #expect(HTTPRequestPolicy.transportToast(for: URLError(.networkConnectionLost)) == UserFacingError.offline)
+        #expect(HTTPRequestPolicy.transportToast(for: URLError(.timedOut), isOnline: false) == UserFacingError.offline)
+        #expect(HTTPRequestPolicy.transportToast(for: URLError(.cannotFindHost), isOnline: false) == UserFacingError.offline)
+        #expect(HTTPRequestPolicy.transportToast(for: URLError(.cannotFindHost)) == "Connection failed. Please try again.")
+    }
+
     // MARK: error body normalisation
 
     private func message(in data: Data?) -> String? {

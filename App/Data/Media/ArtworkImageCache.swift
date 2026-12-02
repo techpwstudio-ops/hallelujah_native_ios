@@ -52,6 +52,10 @@ actor ArtworkImageCache {
             directory: nil // default: <Caches>/<bundle id>
         )
         configuration.requestCachePolicy = .returnCacheDataElseLoad
+        // Small files: a stalled image fetch should fail fast, not hold for the
+        // 60 s URLSession default.
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 60
         return URLSession(configuration: configuration)
     }()
     private var inFlight: [String: Task<SendableImage?, Never>] = [:]

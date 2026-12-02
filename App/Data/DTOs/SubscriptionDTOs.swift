@@ -30,6 +30,23 @@ struct PaymentOrder: Decodable, Sendable, Equatable {
     let currency: String?
 }
 
+/// What `createPaymentRequest` answered. `createPaymentRequest`
+/// (`payment.controller.js`) has two success shapes, and Dart's
+/// `PaymentService.createOrder` handles both (`payment_service.dart`):
+/// - 200 → an order to buy against;
+/// - 201 → nothing to buy: the account's cancelled, still-paid web
+///   (Razorpay) plan had auto-renew turned back on server-side, and the body
+///   is `{data: Membership, message}`. An account that subscribed on Android
+///   or the web reaches this from the iOS plans screen, because the server
+///   decides by the existing row's provider, not the `provider` we send.
+/// A 409 `SUBSCRIPTION_RENEWAL_ENDED` (that mandate is already cancelled at
+/// Razorpay) stays a thrown `SubscriptionError`, and its `message` already
+/// says until when the plan stays active.
+enum PaymentRequestResult: Sendable, Equatable {
+    case order(PaymentOrder)
+    case reactivated(Membership?, message: String?)
+}
+
 /// `verifyPayment` (`payment.controller.js`) — `data` carries the full
 /// `getUserMembershipDetails` shape on real success, and is ABSENT (only
 /// `message` present) on the "already verified" short-circuit

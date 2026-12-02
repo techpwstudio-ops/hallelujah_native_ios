@@ -25,11 +25,15 @@ struct Subscription: Sendable, Equatable, Codable {
     let status: String
     let startDate: Date
     let endDate: Date
+    /// Backend's last guaranteed moment of premium: the later of `endDate` and
+    /// any payment grace window. `nil` when the response did not send it.
+    let accessUntil: Date?
     let autoRenew: Bool
     let maxMembers: Int
 
     enum CodingKeys: String, CodingKey {
         case id, planId, planName, ownerId, status, startDate, endDate, autoRenew
+        case accessUntil
         case plan, provider
     }
 
@@ -67,6 +71,7 @@ struct Subscription: Sendable, Equatable, Codable {
             throw DecodingError.dataCorruptedError(forKey: .endDate, in: container, debugDescription: "Not a valid ISO 8601 date")
         }
         endDate = decodedEndDate
+        accessUntil = Date.parseFlexibleISO8601(try container.decodeIfPresent(String.self, forKey: .accessUntil))
         autoRenew = try container.decodeIfPresent(Bool.self, forKey: .autoRenew) ?? true
 
         let planContainer = try? container.nestedContainer(keyedBy: PlanKeys.self, forKey: .plan)
@@ -85,6 +90,7 @@ struct Subscription: Sendable, Equatable, Codable {
         try container.encode(status, forKey: .status)
         try container.encode(Self.isoFormatter.string(from: startDate), forKey: .startDate)
         try container.encode(Self.isoFormatter.string(from: endDate), forKey: .endDate)
+        try container.encodeIfPresent(accessUntil.map { Self.isoFormatter.string(from: $0) }, forKey: .accessUntil)
         try container.encode(autoRenew, forKey: .autoRenew)
 
         var planContainer = container.nestedContainer(keyedBy: PlanKeys.self, forKey: .plan)
@@ -98,16 +104,15 @@ struct Subscription: Sendable, Equatable, Codable {
 }
 
 extension Subscription {
-    /// `Subscription.isActive` (Dart) — Dart's own getter has an unreachable
-    /// second `return` after an unconditional first one
-    /// (`startDate.isBefore(now) && endDate.isAfter(now)` never runs); that's
-    /// a bug in the reference, not ported.
-    var isActive: Bool { endDate > Date() }
+    /// Premium is granted until `accessUntil` when the backend sends it, so a
+    /// payment in grace keeps access after `endDate` has passed. Falls back to
+    /// `endDate` for responses without `accessUntil`.
+    var isActive: Bool { (accessUntil ?? endDate) > Date() }
 
     /// Cancelled but still inside the paid period.
     var isCanceled: Bool { status == "cancelled" }
 
-    var isExpired: Bool { Date() > endDate }
+    var isExpired: Bool { !isActive }
 
     var willRenew: Bool { autoRenew }
 

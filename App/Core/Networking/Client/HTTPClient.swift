@@ -122,7 +122,11 @@ final class HTTPClient: Sendable {
             // Every attempt spent (or not retryable): `_RetryInterceptor`'s
             // closing toast. A cancelled request is the caller's own doing.
             if error.code != .cancelled, Self.isRetryable(error), !silent {
-                Self.showToast(HTTPRequestPolicy.transportToast(for: error))
+                Task { @MainActor in
+                    ToastCenter.shared.show(
+                        HTTPRequestPolicy.transportToast(for: error, isOnline: ReachabilityBroadcast.shared.isOnline)
+                    )
+                }
             }
             throw APIError.transport(error)
         }

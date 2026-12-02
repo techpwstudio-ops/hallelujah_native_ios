@@ -18,10 +18,18 @@ actor TranscriptRepository {
     private let session: URLSession
     private let cache: DiskCache?
 
-    init(songDetailCache: SongDetailCache, session: URLSession = URLSession(configuration: .default)) {
+    init(songDetailCache: SongDetailCache, session: URLSession = TranscriptRepository.makeSession()) {
         self.songDetailCache = songDetailCache
         self.session = session
         cache = try? DiskCache(directoryName: "transcripts")
+    }
+
+    /// Transcript files are small JSON; fail a stalled fetch in 20 s, not 60 s.
+    static func makeSession() -> URLSession {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 20
+        configuration.timeoutIntervalForResource = 60
+        return URLSession(configuration: configuration)
     }
 
     /// The transcript for a `ready` episode, or `nil` when it cannot be had.

@@ -83,13 +83,40 @@ final class LibraryViewModel {
         guard filter == requestedFilter, !page.isLoading else { return }
 
         let freshIDs = Set(result.items.map(\.id))
-        let tail = page.items.dropFirst(result.items.count).filter { !freshIDs.contains($0.id) }
+        // Page 1 with nothing after it IS the whole library: keep no tail. The
+        // old tail kept every row past the fresh count, so removing the last
+        // row of a short library left it on screen for good.
+        let tail = result.hasMore
+            ? page.items.dropFirst(result.items.count).filter { !freshIDs.contains($0.id) }
+            : []
         page.items = result.items + tail
         if page.page <= 1 {
             page.page = result.page
             page.hasMore = result.hasMore
         }
         startCoverPollIfNeeded()
+    }
+
+    /// Drops one row at once (Dart: `LibraryItemsListRowChangedEvent(added:
+    /// false)`) after it left the library, then re-syncs the counts and page 1
+    /// in the background. Waiting for a reload is what left the row visible.
+    func removeItem(id: String) {
+        page.items.removeAll { $0.id == id }
+        Task { await silentRefresh() }
+    }
+
+    /// `LibrarySavedStore` changed: rows whose saved key went away are dropped
+    /// at once; a key that (re)appeared — a save elsewhere, or a failed removal
+    /// reverting — is picked up from the server.
+    func applySavedKeysChange(removed: Set<String>, added: Set<String>) {
+        guard !removed.isEmpty || !added.isEmpty else { return }
+        if !removed.isEmpty {
+            page.items.removeAll { entry in
+                guard case let .playlist(playlist) = entry else { return false }
+                return removed.contains(playlist.libraryItemType.key(for: playlist.id))
+            }
+        }
+        Task { await silentRefresh() }
     }
 
     /// Cancels the cover re-checks; the view calls this when it leaves screen.

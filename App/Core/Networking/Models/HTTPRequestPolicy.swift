@@ -80,15 +80,32 @@ enum HTTPRequestPolicy {
 
     /// `_RetryInterceptor`, once every attempt is spent: "No internet
     /// connection" when the device is actually offline, otherwise a timeout
-    /// message.
-    static func transportToast(for error: URLError) -> String {
+    /// or connection-failed message.
+    ///
+    /// `isOnline` is the path monitor's verdict (`ReachabilityBroadcast`).
+    /// Turning the internet off mid-request rarely surfaces as
+    /// `.notConnectedToInternet`: an in-flight request fails with
+    /// `.networkConnectionLost`, and Wi-Fi that is up with no internet behind
+    /// it fails with `.timedOut` or a DNS error. Every one of those used to
+    /// read "Connection timeout", so an offline device was told the server was
+    /// slow.
+    static func transportToast(for error: URLError, isOnline: Bool = true) -> String {
         switch error.code {
-        case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff:
+        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
             // Same text `UserFacingError` gives the screen that made the call,
             // so the two toasts for one failure are one toast.
-            UserFacingError.offline
+            return UserFacingError.offline
         default:
-            String(localized: "Connection timeout. Please try again.")
+            break
+        }
+        if !isOnline { return UserFacingError.offline }
+        switch error.code {
+        case .timedOut:
+            return String(localized: "Connection timeout. Please try again.")
+        default:
+            // Refused / unresolvable host with a working connection: not a
+            // timeout, so don't call it one.
+            return String(localized: "Connection failed. Please try again.")
         }
     }
 

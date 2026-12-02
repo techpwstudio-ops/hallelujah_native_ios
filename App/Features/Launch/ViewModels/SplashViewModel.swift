@@ -144,20 +144,41 @@ final class SplashViewModel {
         destination = .authentication
     }
 
+    /// Races the refresh against `refreshTimeout` and returns as soon as
+    /// either finishes. This used to be a task group, which cannot return
+    /// until every child has finished: `cancelAll()` only asks the refresh to
+    /// stop, so a refresh stuck in a non-cancellable await (a logout flush, a
+    /// lock) held the splash on its spinner long past the 6 s cap.
     private func refreshWithTimeout() async {
-        // Captures the actor (`Session`, unconditionally `Sendable`) rather
-        // than `self` — `addTask`'s closure has to be `@Sendable`, and this
-        // sidesteps needing `SplashViewModel` itself to be.
         let session = self.session
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let gate = ResumeOnce(continuation)
+            Task {
                 _ = try? await session.refreshIfNeeded()
+                gate.resume()
             }
-            group.addTask {
+            Task {
                 try? await Task.sleep(for: Self.refreshTimeout)
+                gate.resume()
             }
-            await group.next()
-            group.cancelAll()
         }
+    }
+}
+
+/// Resumes a continuation exactly once, from whichever racer gets there first.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume() {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume()
     }
 }
