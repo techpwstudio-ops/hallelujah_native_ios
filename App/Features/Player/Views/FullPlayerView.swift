@@ -99,7 +99,8 @@ struct FullPlayerView: View {
             },
             isLocked: isVideoLocked,
             onExpand: { isVideoFullScreen = true },
-            handoff: videoHandoff
+            handoff: videoHandoff,
+            isHandedToFullScreen: isVideoFullScreen && scenePhase != .background && coordinator.playerPath.isEmpty
         )
     }
 
@@ -205,6 +206,7 @@ struct FullPlayerView: View {
                     chapters: timelineStore.chapters,
                     duration: playbackDuration,
                     quality: videoQuality,
+                    handoff: videoHandoff,
                     onUnavailable: {
                         isVideoFullScreen = false
                         videoMode.showCover()

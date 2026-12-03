@@ -187,8 +187,20 @@ struct Song: Sendable, Equatable, Identifiable {
     /// `SONG_RESPONSE_SHAPE.md`'s "Audio URL Rules": which square/rectangle
     /// column a card should draw from. Ports `Song.image`
     /// (`type == 'music' ? imagePrivate : rectangleImagePrivate`).
-    var displayImage: String? { isEpisode ? rectangleImage : image }
-    var displayImageVariants: String? { isEpisode ? rectangleImageVariants : imageVariants }
+    ///
+    /// An episode with no rectangle cover falls back to its own square `image`
+    /// rather than drawing nothing (the studio requires a rectangle for new
+    /// episodes, but admin-uploaded and older ones can lack it). Path and
+    /// variants are chosen together so a square cover is never paired with the
+    /// rectangle's variant list.
+    var displayImage: String? { usesRectangleCover ? rectangleImage : image }
+    var displayImageVariants: String? { usesRectangleCover ? rectangleImageVariants : imageVariants }
+
+    private var usesRectangleCover: Bool {
+        guard isEpisode else { return false }
+        return !(rectangleImage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            || (image?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
 
     /// `Song.widthRatio` — square art for music, 16:9 for an episode.
     var displayAspectRatio: Double { isEpisode ? 16.0 / 9.0 : 1.0 }

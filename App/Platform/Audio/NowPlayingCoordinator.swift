@@ -189,7 +189,7 @@ final class NowPlayingCoordinator {
     /// for every pre-T32 caller).
     private func resolveArtworkImage(for song: Song) async -> UIImage? {
         guard let url = ArtworkURLResolver().resolve(
-            path: song.image, variant: Self.artworkVariant, allowedVariants: song.imageVariants
+            path: song.displayImage, variant: Self.artworkVariant, allowedVariants: song.displayImageVariants
         ) else { return nil }
 
         guard let proxyHost, url.host == proxyHost else {

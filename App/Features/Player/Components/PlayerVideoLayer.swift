@@ -26,6 +26,9 @@ struct PlayerVideoLayer: View {
     /// Where this layer leaves its player when it goes away, and where it looks for one to take over
     /// when it starts. `nil` (the full-screen view) opens and releases its own, as before.
     var handoff: PlayerVideoLayerHandoff? = nil
+    /// Hidden only because the video went full screen: the player stays on the handoff for the
+    /// full-screen layer to claim, rather than being discarded as it is when the app is backgrounded.
+    var keepsPlayerForFullScreen = false
 
     private let songId: String
     private let clock: any AudioClock
@@ -42,8 +45,10 @@ struct PlayerVideoLayer: View {
         onUnavailable: @escaping @MainActor () -> Void,
         onExpand: (@MainActor () -> Void)? = nil,
         qualityMenu: PlayerVideoQualityMenu.Model? = nil,
-        handoff: PlayerVideoLayerHandoff? = nil
+        handoff: PlayerVideoLayerHandoff? = nil,
+        keepsPlayerForFullScreen: Bool = false
     ) {
+        self.keepsPlayerForFullScreen = keepsPlayerForFullScreen
         self.url = url
         self.modeShowsVideo = modeShowsVideo
         self.isVisible = isVisible
@@ -138,6 +143,13 @@ struct PlayerVideoLayer: View {
         // The stage itself, not `self.stage`: the defer below may run after the view has gone.
         let stage = self.stage
         guard isVisible else {
+            if keepsPlayerForFullScreen, handoff != nil {
+                // The cancelled run already let the player go on the handoff (kept for `graceMs`),
+                // which is where the full-screen layer claims it. Discarding it here is what made
+                // full screen reopen the file and sit blank until the new one was in step.
+                if let incoming = stage.incoming { stage.drop(incoming) }
+                return
+            }
             // Out of sight: nothing is kept. Coming back opens the file again.
             handoff?.discard(songId)
             stage.clear()
@@ -189,7 +201,8 @@ struct PlayerVideoLayer: View {
     /// or a new layer took over meanwhile.
     private func open(on stage: PlayerVideoStage<AVVideoPlayback>, as owner: PlayerVideoLayerHandoff.Owner) async -> Bool {
         let url = stage.wanted
-        let headers = await makeHeaders()  // the token is fetched here; cancellation-safe
+        // A downloaded file needs no token, and fetching one offline can stall the picture.
+        let headers = url.isFileURL ? [:] : await makeHeaders()  // the token is fetched here; cancellation-safe
         guard !Task.isCancelled, owns(as: owner) else { return false }
         // The layer this one replaces may have let go while the token was fetched.
         if stage.current == nil, let handoff { stage.show(handoff.claim(songId, by: owner)) }
