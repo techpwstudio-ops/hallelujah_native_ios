@@ -88,6 +88,9 @@ final class DownloadEngine {
     /// Songs already restarted once after the server refused the transfer
     /// (401/403), so a refusal a fresh token doesn't fix isn't retried forever.
     private var authRetried: Set<String> = []
+    /// In-flight silent-video transfers, keyed by songID. Separate from `activeDownloadTasks` on
+    /// purpose: they are not part of the audio download's state machine and never change it.
+    private var activeVideoTasks: [String: URLSessionDownloadTask] = [:]
 
     private static let maxConcurrentDownloads = 3
     private static let backgroundSessionIdentifierSuffix = ".downloads"
@@ -264,6 +267,7 @@ final class DownloadEngine {
         resumeData[songID] = nil
         songs[songID] = nil
         removeLocalFile(named: task.localFileName)
+        discardVideo(songID: songID)
         tasks[songID] = nil
         persist()
         Task { await startNextQueuedIfNeeded() }
@@ -292,6 +296,7 @@ final class DownloadEngine {
     func deleteDownload(songID: String) {
         guard let task = tasks[songID], task.state == .completed else { return }
         removeLocalFile(named: task.localFileName)
+        discardVideo(songID: songID)
         tasks[songID] = nil
         songs[songID] = nil
         persist()
@@ -302,6 +307,11 @@ final class DownloadEngine {
     /// downloads" UI action alike — tears down every in-flight transfer too,
     /// not just completed files.
     func deleteAll() {
+        for (_, videoTask) in activeVideoTasks {
+            sessionDelegate.forget(taskIdentifier: videoTask.taskIdentifier)
+            videoTask.cancel()
+        }
+        activeVideoTasks.removeAll()
         for (songID, downloadTask) in activeDownloadTasks {
             sessionDelegate.forget(taskIdentifier: downloadTask.taskIdentifier)
             downloadTask.cancel()
@@ -479,6 +489,7 @@ final class DownloadEngine {
 
     fileprivate func handleDownloadCompleted(songID: String, taskIdentifier: Int, fileName: String) async {
         guard var task = tasks[songID], task.urlSessionTaskIdentifier == taskIdentifier else { return }
+        let completedSong = songs[songID]
         activeDownloadTasks[songID] = nil
         task.state = .completed
         task.localFileName = fileName
@@ -495,6 +506,97 @@ final class DownloadEngine {
         notifyServerOfCompletedDownload(songID: songID)
         CarIntegrationNotifier.downloadsChanged()
         await startNextQueuedIfNeeded()
+        await downloadVideoIfNeeded(songID: songID, song: completedSong)
+    }
+
+    // MARK: - Silent video
+
+    /// An episode's picture is a separate file from its audio (`Song.videoFile`, silent), streamed
+    /// from the proxy while online. The audio download never included it, so offline the player had
+    /// no video to open and the episode played as audio only. This fetches it beside the audio once
+    /// the audio is safely on disk. Best effort by design: a failed video never fails or removes the
+    /// audio download, the episode just stays audio-only offline.
+    private func downloadVideoIfNeeded(songID: String, song: Song?) async {
+        guard let task = tasks[songID], task.state == .completed, task.songVideoFile == nil,
+              activeVideoTasks[songID] == nil else { return }
+        var song = song
+        if song == nil {
+            // The completion arrived after a relaunch, so the in-memory `Song` is gone; we are online.
+            await restoreSongIfNeeded(songID: songID)
+            song = songs[songID]
+            songs[songID] = nil
+        }
+        guard let song, song.hasVideo, let key = song.videoFile?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else { return }
+        if localVideoURL(for: songID) != nil {
+            markVideoAvailable(songID: songID, key: key)
+            return
+        }
+
+        // 720p is sharp on a phone and a fraction of the original (which can be 4K); fall back to
+        // whatever rung exists, and to the original only when the episode has none.
+        let renditions = VideoQualitySelector.renditions(videoVariants: song.videoVariants, originalIsPlayable: true)
+        let preferred = [VideoQuality.p720, .p480, .p1080].first { renditions.variantFileNames[$0] != nil }
+        let url: URL?
+        if let preferred, let fileName = renditions.variantFileNames[preferred] {
+            url = sourceResolver.videoURL(forKey: key, variantFileName: fileName)
+        } else {
+            url = sourceResolver.videoURL(forKey: key)
+        }
+        guard let url else { return }
+
+        var request = URLRequest(url: url)
+        request.allowsCellularAccess = Self.allowsCellularDownloads()
+        let token = await tokenProvider.validAccessToken() ?? ""
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+
+        let downloadTask = urlSession.downloadTask(with: request)
+        // Survives a relaunch (unlike the delegate's in-memory map), so a transfer the OS finishes
+        // while the app is not running can still be filed under the right episode.
+        downloadTask.taskDescription = Self.videoTaskDescriptionPrefix + songID + "|" + key
+        sessionDelegate.register(
+            taskIdentifier: downloadTask.taskIdentifier, songID: songID,
+            destinationFileName: Self.localVideoFileName(for: songID), videoKey: key
+        )
+        activeVideoTasks[songID] = downloadTask
+        downloadTask.resume()
+    }
+
+    fileprivate func handleVideoDownloadCompleted(songID: String, key: String) {
+        activeVideoTasks[songID] = nil
+        markVideoAvailable(songID: songID, key: key)
+    }
+
+    fileprivate func handleVideoDownloadFailed(songID: String, statusCode: Int?) {
+        activeVideoTasks[songID] = nil
+        logger.warning("video download for song \(songID) failed (HTTP \(statusCode.map(String.init) ?? "n/a")); episode stays audio-only offline")
+    }
+
+    private func markVideoAvailable(songID: String, key: String) {
+        // The audio download may have been deleted while the video was in flight.
+        guard var task = tasks[songID], task.state == .completed else {
+            removeLocalFile(named: Self.localVideoFileName(for: songID))
+            return
+        }
+        task.songVideoFile = key
+        task.updatedAt = Date()
+        tasks[songID] = task
+        persist()
+    }
+
+    /// Fixed name, so the player can find it knowing only the song id (`localVideoURL(songID:in:)`).
+    nonisolated static func localVideoFileName(for songID: String) -> String { "\(songID).video.mp4" }
+    fileprivate nonisolated static let videoTaskDescriptionPrefix = "video:"
+
+    /// The downloaded silent video for `songID`, if it is on disk. Static and file-based so a view
+    /// can ask without the main actor or the engine.
+    nonisolated static func localVideoURL(songID: String, in directory: URL) -> URL? {
+        let url = directory.appendingPathComponent(localVideoFileName(for: songID))
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func localVideoURL(for songID: String) -> URL? {
+        Self.localVideoURL(songID: songID, in: catalogStore.downloadsDirectory)
     }
 
     fileprivate func handleDownloadFailed(songID: String, taskIdentifier: Int, statusCode: Int? = nil) async {
@@ -657,6 +759,16 @@ final class DownloadEngine {
 
     // MARK: - Helpers
 
+    /// Stops an in-flight video transfer and deletes a finished one.
+    private func discardVideo(songID: String) {
+        if let videoTask = activeVideoTasks[songID] {
+            activeVideoTasks[songID] = nil
+            sessionDelegate.forget(taskIdentifier: videoTask.taskIdentifier)
+            videoTask.cancel()
+        }
+        removeLocalFile(named: Self.localVideoFileName(for: songID))
+    }
+
     private func removeLocalFile(named fileName: String?) {
         guard let fileName else { return }
         try? FileManager.default.removeItem(at: catalogStore.downloadsDirectory.appendingPathComponent(fileName))
@@ -691,6 +803,9 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
     private struct PendingDownload {
         let songID: String
         let destinationFileName: String
+        /// Non-nil marks the episode's silent video (the `Song.videoFile` key it came from) rather
+        /// than its audio: it reports through its own handlers and never touches the audio task.
+        var videoKey: String? = nil
     }
 
     /// Set exactly once, synchronously, by `DownloadEngine.init` — right
@@ -713,9 +828,11 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
         self.downloadsDirectory = downloadsDirectory
     }
 
-    func register(taskIdentifier: Int, songID: String, destinationFileName: String) {
+    func register(taskIdentifier: Int, songID: String, destinationFileName: String, videoKey: String? = nil) {
         lock.lock()
-        pending[taskIdentifier] = PendingDownload(songID: songID, destinationFileName: destinationFileName)
+        pending[taskIdentifier] = PendingDownload(
+            songID: songID, destinationFileName: destinationFileName, videoKey: videoKey
+        )
         lock.unlock()
     }
 
@@ -725,10 +842,23 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
         lock.unlock()
     }
 
-    private func pendingDownload(for taskIdentifier: Int) -> PendingDownload? {
+    private func pendingDownload(for task: URLSessionTask) -> PendingDownload? {
         lock.lock()
-        defer { lock.unlock() }
-        return pending[taskIdentifier]
+        let known = pending[task.taskIdentifier]
+        lock.unlock()
+        if let known { return known }
+        // A video transfer the OS finished while the app was not running: the in-memory map is gone,
+        // but the description set when it was created still names the episode and the video key.
+        guard let description = task.taskDescription,
+              description.hasPrefix(DownloadEngine.videoTaskDescriptionPrefix) else { return nil }
+        let body = description.dropFirst(DownloadEngine.videoTaskDescriptionPrefix.count)
+        guard let separator = body.firstIndex(of: "|") else { return nil }
+        let songID = String(body[..<separator])
+        let key = String(body[body.index(after: separator)...])
+        guard !songID.isEmpty, !key.isEmpty else { return nil }
+        return PendingDownload(
+            songID: songID, destinationFileName: DownloadEngine.localVideoFileName(for: songID), videoKey: key
+        )
     }
 
     // MARK: URLSessionDownloadDelegate
@@ -740,7 +870,12 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
     /// `@MainActor` to update `tasks` and persist.
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         let taskIdentifier = downloadTask.taskIdentifier
-        guard let pendingDownload = pendingDownload(for: taskIdentifier) else { return }
+        guard let pendingDownload = pendingDownload(for: downloadTask) else { return }
+
+        if let videoKey = pendingDownload.videoKey {
+            finishVideo(downloadTask, at: location, pending: pendingDownload, key: videoKey)
+            return
+        }
 
         // URLSession calls this for ANY response, a 401/403/404 included:
         // the "download" is then the server's error body, and it used to be
@@ -782,6 +917,28 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
         }
     }
 
+    /// The silent video's counterpart of the audio completion above: same 2xx / not-an-error-body
+    /// checks and the same synchronous move, but it only reports to the video handlers.
+    private func finishVideo(_ downloadTask: URLSessionDownloadTask, at location: URL, pending: PendingDownload, key: String) {
+        let taskIdentifier = downloadTask.taskIdentifier
+        forget(taskIdentifier: taskIdentifier)
+        let statusCode = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
+        let size = (try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? Int64) ?? 0
+        let destination = downloadsDirectory.appendingPathComponent(pending.destinationFileName)
+        var moved = false
+        if (200..<300).contains(statusCode), size >= Self.minimumAudioFileSize {
+            try? FileManager.default.removeItem(at: destination)
+            moved = (try? FileManager.default.moveItem(at: location, to: destination)) != nil
+        }
+        Task { @MainActor [weak engine] in
+            if moved {
+                engine?.handleVideoDownloadCompleted(songID: pending.songID, key: key)
+            } else {
+                engine?.handleVideoDownloadFailed(songID: pending.songID, statusCode: (200..<300).contains(statusCode) ? nil : statusCode)
+            }
+        }
+    }
+
     func urlSession(
         _ session: URLSession,
         downloadTask: URLSessionDownloadTask,
@@ -790,7 +947,7 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
         totalBytesExpectedToWrite: Int64
     ) {
         let taskIdentifier = downloadTask.taskIdentifier
-        guard let pendingDownload = pendingDownload(for: taskIdentifier) else { return }
+        guard let pendingDownload = pendingDownload(for: downloadTask), pendingDownload.videoKey == nil else { return }
         let totalBytes = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : nil
         Task { @MainActor [weak engine] in
             engine?.handleProgress(
@@ -807,7 +964,17 @@ private final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegat
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error else { return }
         let taskIdentifier = task.taskIdentifier
-        guard let pendingDownload = pendingDownload(for: taskIdentifier) else { return }
+        guard let pendingDownload = pendingDownload(for: task) else { return }
+
+        if pendingDownload.videoKey != nil {
+            forget(taskIdentifier: taskIdentifier)
+            if (error as? URLError)?.code != .cancelled {
+                Task { @MainActor [weak engine] in
+                    engine?.handleVideoDownloadFailed(songID: pendingDownload.songID, statusCode: nil)
+                }
+            }
+            return
+        }
 
         // A deliberate `pause(songID:)` cancels the OS task too (after
         // already calling `forget` and swapping it for resume data), so by

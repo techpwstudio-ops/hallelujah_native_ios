@@ -345,7 +345,7 @@ extension Song {
     /// snapshot. Only the fields a CarPlay row / Now Playing needs are set;
     /// the audio source comes from the local file, never from `audioUrls`.
     static func makeDownloadedSnapshot(_ task: DownloadTask) -> Song {
-        Song(
+        var song = Song(
             id: task.songID, title: task.songTitle, description: nil, type: task.songType,
             image: task.songArtworkPath, imageVariants: task.songArtworkVariants,
             rectangleImage: task.songArtworkPath, rectangleImageVariants: task.songArtworkVariants,
@@ -363,5 +363,10 @@ extension Song {
             songPrimaryArtists: [], transcripts: nil, songCredits: nil,
             isFavorited: false
         )
+        // Offline there is no fuller `Song` to read the video key from. Set only once the video file
+        // is on disk, so the player offers video exactly when it can play it; `PlayerVideoSource`
+        // finds the file by song id, so no variants are needed (and none means no quality menu).
+        song.videoFile = task.songVideoFile
+        return song
     }
 }

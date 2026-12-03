@@ -189,7 +189,8 @@ struct PlayerVideoLayer: View {
     /// or a new layer took over meanwhile.
     private func open(on stage: PlayerVideoStage<AVVideoPlayback>, as owner: PlayerVideoLayerHandoff.Owner) async -> Bool {
         let url = stage.wanted
-        let headers = await makeHeaders()  // the token is fetched here; cancellation-safe
+        // A downloaded file needs no token, and fetching one offline can stall the picture.
+        let headers = url.isFileURL ? [:] : await makeHeaders()  // the token is fetched here; cancellation-safe
         guard !Task.isCancelled, owns(as: owner) else { return false }
         // The layer this one replaces may have let go while the token was fetched.
         if stage.current == nil, let handoff { stage.show(handoff.claim(songId, by: owner)) }

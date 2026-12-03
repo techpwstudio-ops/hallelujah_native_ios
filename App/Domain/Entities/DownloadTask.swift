@@ -73,4 +73,9 @@ struct DownloadTask: Sendable, Equatable, Identifiable, Codable {
     /// (those rows just keep a blank subtitle).
     var songPrimaryArtists: String?
     var songFeaturedArtists: String?
+    /// `song.videoFile` of an episode whose silent video has finished downloading next to its audio
+    /// (`DownloadEngine.localVideoURL`). `nil` until then, and for anything without a video. Without
+    /// this the offline snapshot `Song` has no `videoFile`, so the player never offers video at all.
+    /// Optional so a catalog persisted before it existed still decodes.
+    var songVideoFile: String?
 }

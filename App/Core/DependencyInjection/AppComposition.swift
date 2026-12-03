@@ -398,7 +398,8 @@ enum AppComposition {
         // The silent video comes through the same authenticated media proxy as the audio.
         let playerVideoSource = PlayerVideoSource(
             proxyBaseURL: configuration.proxyBaseURL,
-            tokenProvider: session
+            tokenProvider: session,
+            downloadsDirectory: downloadCatalogStore.downloadsDirectory
         )
         container.register(PlayerVideoSource.self) { playerVideoSource }
         // The video's quality choice, shared by Settings, the full player and the full-screen video so
