@@ -16,7 +16,7 @@ final class RemotePlaylistRepository: PlaylistRepository {
         case .company: .companyPlaylistSongs(id: playlistId, page: page)
         case .creator: .playlistSongs(id: playlistId, page: page)
         }
-        let response = try await client.send(endpoint)
+        let response = try await client.sendReadSnapshot(endpoint, snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw PlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }

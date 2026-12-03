@@ -12,7 +12,7 @@ final class RemoteLibraryRepository: LibraryRepository {
     }
 
     func fetchCounts(songType: HomeContentType) async throws -> LibraryCounts {
-        let response = try await client.send(.libraryCount(type: songType))
+        let response = try await client.sendReadSnapshot(.libraryCount(type: songType))
         guard response.statusCode == 200 else {
             throw LibraryRepositoryError.unexpectedStatus(response.statusCode)
         }
@@ -21,7 +21,7 @@ final class RemoteLibraryRepository: LibraryRepository {
     }
 
     func fetchItems(songType: HomeContentType, page: Int) async throws -> Paginated<LibraryEntry> {
-        let response = try await client.send(.libraryItems(type: songType, page: page))
+        let response = try await client.sendReadSnapshot(.libraryItems(type: songType, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw LibraryRepositoryError.unexpectedStatus(response.statusCode)
         }

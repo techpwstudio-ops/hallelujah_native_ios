@@ -17,7 +17,7 @@ final class RemoteCreatorRepository: CreatorRepository {
     }
 
     func fetchCreator(id: String) async throws -> Creator {
-        let response = try await client.send(.creatorDetail(id: id))
+        let response = try await client.sendReadSnapshot(.creatorDetail(id: id))
         guard response.statusCode == 200 else {
             throw CreatorRepositoryError.unexpectedStatus(response.statusCode)
         }
@@ -26,7 +26,7 @@ final class RemoteCreatorRepository: CreatorRepository {
     }
 
     func fetchSongs(creatorId: String, type: HomeContentType, page: Int) async throws -> Paginated<Song> {
-        let response = try await client.send(.creatorSongs(id: creatorId, type: type, page: page))
+        let response = try await client.sendReadSnapshot(.creatorSongs(id: creatorId, type: type, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw CreatorRepositoryError.unexpectedStatus(response.statusCode)
         }
@@ -35,7 +35,7 @@ final class RemoteCreatorRepository: CreatorRepository {
     }
 
     func fetchPlaylists(creatorId: String, type: HomeContentType, page: Int) async throws -> Paginated<Playlist> {
-        let response = try await client.send(.creatorPlaylists(id: creatorId, type: type, page: page))
+        let response = try await client.sendReadSnapshot(.creatorPlaylists(id: creatorId, type: type, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw CreatorRepositoryError.unexpectedStatus(response.statusCode)
         }
