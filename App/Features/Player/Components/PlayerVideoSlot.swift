@@ -25,6 +25,10 @@ struct PlayerVideoContext {
     /// Shuffle moves the playing episode to another page, which the pager builds afresh; without
     /// this the cover flashes while the new page opens the file again.
     var handoff: PlayerVideoLayerHandoff? = nil
+    /// The video is open full screen, which is why `isVisible` is false. The layer then leaves its
+    /// player on the handoff for the full-screen layer to take over, instead of releasing it, so
+    /// neither entering nor leaving full screen reopens the file (a blank picture for seconds).
+    var isHandedToFullScreen = false
 }
 
 /// One page's place for the silent video, over its cover: a layer when the listener has chosen
@@ -72,7 +76,8 @@ struct PlayerVideoSlot: View {
                 onUnavailable: context.onUnavailable,
                 onExpand: context.onExpand,
                 qualityMenu: PlayerVideoQualityMenu.Model(store: context.quality, song: song),
-                handoff: context.handoff
+                handoff: context.handoff,
+                keepsPlayerForFullScreen: context.isHandedToFullScreen
             )
             // Another episode is a new layer. Another quality is not: the layer swaps the file
             // itself, keeping the old picture up until the new one is in step.

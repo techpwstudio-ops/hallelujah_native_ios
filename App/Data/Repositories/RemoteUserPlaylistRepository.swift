@@ -19,7 +19,7 @@ final class RemoteUserPlaylistRepository: UserPlaylistRepository {
     }
 
     func fetchPlaylists(page: Int) async throws -> Paginated<UserPlaylist> {
-        let response = try await client.send(.userPlaylists(page: page))
+        let response = try await client.sendReadSnapshot(.userPlaylists(page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }
@@ -28,7 +28,7 @@ final class RemoteUserPlaylistRepository: UserPlaylistRepository {
     }
 
     func fetchPlaylist(id: String) async throws -> UserPlaylist {
-        let response = try await client.send(.userPlaylist(id: id))
+        let response = try await client.sendReadSnapshot(.userPlaylist(id: id))
         guard response.statusCode == 200 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }
@@ -84,7 +84,7 @@ final class RemoteUserPlaylistRepository: UserPlaylistRepository {
     }
 
     func fetchSongs(playlistID: String, page: Int) async throws -> UserPlaylistSongsPage {
-        let response = try await client.send(.userPlaylistSongs(playlistId: playlistID, page: page))
+        let response = try await client.sendReadSnapshot(.userPlaylistSongs(playlistId: playlistID, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }

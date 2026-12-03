@@ -31,7 +31,7 @@ final class RemoteFavouriteRepository: FavouriteRepository {
     }
 
     func fetchFavouriteSongs(type: HomeContentType, page: Int) async throws -> Paginated<Song> {
-        let response = try await client.send(.favoriteSongs(type: type, page: page))
+        let response = try await client.sendReadSnapshot(.favoriteSongs(type: type, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw FavouriteRepositoryError.unexpectedStatus(response.statusCode)
         }
@@ -40,7 +40,7 @@ final class RemoteFavouriteRepository: FavouriteRepository {
     }
 
     func fetchFavouriteCreators(type: HomeContentType, page: Int) async throws -> Paginated<Creator> {
-        let response = try await client.send(.favoriteCreators(type: type, page: page))
+        let response = try await client.sendReadSnapshot(.favoriteCreators(type: type, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw FavouriteRepositoryError.unexpectedStatus(response.statusCode)
         }

@@ -5,8 +5,8 @@ import SwiftUI
 ///
 /// It runs its own `PlayerVideoLayer`, following the same audio clock, so the picture stays in step
 /// with what is heard. The player underneath releases its own video while this is up, so there is
-/// only ever one video player open; the picture takes a moment to come up on entering and on
-/// leaving for that reason.
+/// only ever one video player open; the open video is passed over through the handoff, so the
+/// picture stays up on entering and on leaving.
 ///
 /// A tap shows or hides the controls: the title, play / pause for the audio, and along the bottom
 /// the same seek bar as the portrait player (one segment per chapter when the episode has them)
@@ -26,6 +26,9 @@ struct PlayerVideoFullScreenView: View {
     /// Read here, not handed down as a URL, so a quality picked from the menu below reloads this
     /// picture too.
     let quality: VideoQualityStore
+    /// The portrait player's handoff: full screen takes over the video it already has open (and
+    /// leaves it there on closing) so the picture never goes blank at either end.
+    var handoff: PlayerVideoLayerHandoff? = nil
     let onUnavailable: @MainActor () -> Void
     let onClose: () -> Void
 
@@ -58,7 +61,8 @@ struct PlayerVideoFullScreenView: View {
                     onUnavailable: {
                         OrientationLock.portrait()
                         onUnavailable()
-                    }
+                    },
+                    handoff: handoff
                 )
                 // A new quality is the same layer, as in the slot: it swaps the file itself.
                 .id(song.id)
