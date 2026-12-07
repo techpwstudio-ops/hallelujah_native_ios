@@ -21,15 +21,30 @@ actor CurrentUserStore {
     private let keyValueStore: any KeyValueStoring
     static let storageKey = "currentUser"
 
+    /// The persisted user's id as it was at launch — readable without awaiting
+    /// the actor, so synchronous consumers (`AnalyticsOwner`) start correct.
+    nonisolated let initialUserID: String?
+
+    private var userIDObserver: (@Sendable (String?) -> Void)?
+
     init(keyValueStore: any KeyValueStoring) {
         self.keyValueStore = keyValueStore
         if let data = keyValueStore.data(forKey: Self.storageKey) {
             user = try? JSONDecoder().decode(User.self, from: data)
         }
+        initialUserID = user?.id
+    }
+
+    /// Calls `observer` now with the current user id and again on every
+    /// sign-in, profile refresh and sign-out.
+    func observeUserID(_ observer: @escaping @Sendable (String?) -> Void) {
+        userIDObserver = observer
+        observer(user?.id)
     }
 
     func setUser(_ user: User) {
         self.user = user
+        userIDObserver?(user.id)
         if let data = try? JSONEncoder().encode(user) {
             keyValueStore.setData(data, forKey: Self.storageKey)
         }
@@ -37,6 +52,7 @@ actor CurrentUserStore {
 
     func clear() {
         user = nil
+        userIDObserver?(nil)
         keyValueStore.removeValue(forKey: Self.storageKey)
     }
 }
