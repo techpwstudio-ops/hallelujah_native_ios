@@ -15,37 +15,47 @@ import Network
 /// tile, a proxy URL or an external one has no known siblings and returns
 /// none, so nothing here ever asks for a file that was never generated.
 enum ArtworkVariantLadder {
-    /// The variant `url` points at, or nil when it is not a CDN variant.
-    static func variant(of url: URL) -> ImageVariant? {
+    /// Every variant file the backend writes, smallest first. Two generations
+    /// interleave: square art is `sm` 128, `sm2` 192, `md` 320, `md2` 480,
+    /// `lg` 640, `lg2` 1080 px (16:9 and genre art keep the same order).
+    static let bySize = ["sm", "sm2", "md", "md2", "lg", "lg2"]
+
+    /// The variant file name `url` points at (`"lg2"`), or nil when it is not
+    /// a CDN variant.
+    static func file(of url: URL) -> String? {
         guard url.query == nil else { return nil }
         let path = url.path
         guard path.contains("/thumbnail-") || path.contains("/thumbnails") else { return nil }
         let name = url.lastPathComponent
         guard name.hasSuffix(".webp") else { return nil }
-        return ImageVariant(rawValue: String(name.dropLast(5)))
+        let file = String(name.dropLast(5))
+        return bySize.contains(file) ? file : nil
     }
 
-    /// Smaller siblings of `url`, largest first: `lg` → `[md, sm]`,
-    /// `md` → `[sm]`, anything else → `[]`.
+    /// Smaller sibling files of `url`, largest first:
+    /// `lg2` → `[lg, md2, md, sm2, sm]`, `lg` → `[md2, md, sm2, sm]`.
+    ///
+    /// Generation-2 names are included under a generation-1 URL (and vice
+    /// versa) because either may already be on disk; only the LAST entry —
+    /// always `sm`, which every row with variants has — is ever fetched from
+    /// the network, the rest are cache lookups. A missing sibling just misses.
     static func smallerSiblings(of url: URL) -> [URL] {
-        guard let variant = variant(of: url) else { return [] }
-        let smaller: [ImageVariant]
-        switch variant {
-        case .lg: smaller = [.md, .sm]
-        case .md: smaller = [.sm]
-        case .sm: smaller = []
-        }
-        return smaller.map(sibling(of: url, variant:))
+        guard let file = file(of: url), let index = bySize.firstIndex(of: file) else { return [] }
+        return bySize[..<index].reversed().map { sibling(of: url, file: $0) }
     }
 
-    /// `lg` → `md`; everything else unchanged. Used in Low Data Mode, where a
-    /// 640 px cover on a phone-sized hero is not worth the bytes.
+    /// `lg`/`lg2` → `md`/`md2`; everything else unchanged. Used in Low Data
+    /// Mode, where the largest cover on a phone-sized hero is not worth it.
     static func capped(_ url: URL) -> URL {
-        variant(of: url) == .lg ? sibling(of: url, variant: .md) : url
+        switch file(of: url) {
+        case "lg": return sibling(of: url, file: "md")
+        case "lg2": return sibling(of: url, file: "md2")
+        default: return url
+        }
     }
 
-    private static func sibling(of url: URL, variant: ImageVariant) -> URL {
-        url.deletingLastPathComponent().appendingPathComponent("\(variant.rawValue).webp")
+    private static func sibling(of url: URL, file: String) -> URL {
+        url.deletingLastPathComponent().appendingPathComponent("\(file).webp")
     }
 }
 
