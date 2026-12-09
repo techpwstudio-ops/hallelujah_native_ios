@@ -20,6 +20,29 @@ private final class CountingAppCheckSource: AppCheckTokenSource, @unchecked Send
     }
 }
 
+/// A Firebase that takes `delay` to answer, counting how often it is asked.
+private final class SlowAppCheckSource: AppCheckTokenSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private let delay: Duration
+    private let token: String?
+
+    init(delay: Duration, token: String?) {
+        self.delay = delay
+        self.token = token
+    }
+
+    var fetches: Int { lock.lock(); defer { lock.unlock() }; return count }
+
+    func currentToken() async -> String? {
+        bump()
+        try? await Task.sleep(for: delay)
+        return token
+    }
+
+    private func bump() { lock.lock(); count += 1; lock.unlock() }
+}
+
 private final class InMemoryDeviceIDPersistence: DeviceIDPersisting, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: String?
@@ -76,6 +99,45 @@ struct RequestHeaderProviderTests {
 
         #expect(await cache.currentToken(now: start) == "first")
         #expect(await cache.currentToken(now: start.addingTimeInterval(3_600)) == "first")
+    }
+
+    @Test func aSlowFetchNeverHoldsTheRequestPastMaxWait() async {
+        let source = SlowAppCheckSource(delay: .seconds(2), token: "late")
+        let cache = AppCheckTokenCache(source: source)
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        let token = await cache.currentToken(maxWait: .milliseconds(100))
+        #expect(token == nil) // sent without one rather than waiting
+        #expect(clock.now - started < .seconds(1))
+
+        // The late fetch still lands in the cache for the requests after it.
+        try? await Task.sleep(for: .milliseconds(2300))
+        #expect(await cache.currentToken(maxWait: .milliseconds(100)) == "late")
+        #expect(source.fetches == 1)
+    }
+
+    @Test func concurrentRequestsShareOneFetch() async {
+        let source = SlowAppCheckSource(delay: .milliseconds(200), token: "tok")
+        let cache = AppCheckTokenCache(source: source)
+        async let a = cache.currentToken(maxWait: .seconds(2))
+        async let b = cache.currentToken(maxWait: .seconds(2))
+        async let c = cache.currentToken(maxWait: .seconds(2))
+        let tokens = await [a, b, c]
+        #expect(tokens == ["tok", "tok", "tok"])
+        #expect(source.fetches == 1)
+    }
+
+    @Test func aFailedFetchIsNotRetriedForTwoMinutes() async {
+        let source = CountingAppCheckSource([nil, "tok"])
+        let cache = AppCheckTokenCache(source: source)
+        let start = Date(timeIntervalSince1970: 1_000_000)
+
+        #expect(await cache.currentToken(now: start) == nil)
+        #expect(await cache.currentToken(now: start.addingTimeInterval(60)) == nil)
+        #expect(source.fetches == 1) // no second attempt inside the back-off
+        #expect(await cache.currentToken(now: start.addingTimeInterval(121)) == "tok")
+        #expect(source.fetches == 2)
     }
 
     @Test func resetForcesAFreshFetch() async {

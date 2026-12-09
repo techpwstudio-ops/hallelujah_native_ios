@@ -27,9 +27,15 @@ actor AnalyticsSyncEngine {
     static let backoffBase: TimeInterval = 5 * 60
     static let backoffMax: TimeInterval = 30 * 60
     static let forceFlushChunkPause: Duration = .milliseconds(150)
+    /// Another account's leftovers wait this long for it to sign in again.
+    static let foreignRowMaxAge: TimeInterval = 30 * 24 * 60 * 60
+    /// A background-triggered upload runs at most this often.
+    static let backgroundSyncMinInterval: TimeInterval = 10 * 60
 
     private let store: AnalyticsEventStore
     private let clock: any ClockProviding
+    /// The signed-in user's id, or nil — then nothing is uploaded.
+    private let currentOwnerID: @Sendable () -> String?
     /// Returns whether the batch was accepted by the backend. `force`
     /// mirrors `ANALYTICS_PAYLOAD.md`'s top-level `force` flag ("`true` on
     /// logout flush — deletes ALL local data after success") — this client
@@ -45,22 +51,34 @@ actor AnalyticsSyncEngine {
     private var consecutiveFailures = 0
     private var lastSyncAttempt: Date?
     private var nextNormalSyncCheckAt: Date?
+    private var lastBackgroundSyncAt: Date?
 
     init(
         store: AnalyticsEventStore,
         clock: any ClockProviding,
+        currentOwnerID: @escaping @Sendable () -> String?,
         upload: @escaping @Sendable ([QueuedAnalyticsEvent], _ force: Bool) async -> Bool
     ) {
         self.store = store
         self.clock = clock
+        self.currentOwnerID = currentOwnerID
         self.upload = upload
     }
 
     /// Call from event-driven triggers (app foreground, network restored,
-    /// song session end, …) — never from a timer.
-    func syncIfNeeded() async {
+    /// song session end, …) — never from a timer. `bypassBatchWindow` is the
+    /// app-backgrounded path: it skips the 30-minute batching window (rate
+    /// limited to one attempt per `backgroundSyncMinInterval`) but still
+    /// honours failure backoff.
+    func syncIfNeeded(bypassBatchWindow: Bool = false) async {
         guard !isSyncing else { return }
-        await performSync(force: false)
+        if bypassBatchWindow {
+            let now = clock.now()
+            if let last = lastBackgroundSyncAt,
+               now.timeIntervalSince(last) < Self.backgroundSyncMinInterval { return }
+            lastBackgroundSyncAt = now
+        }
+        await performSync(force: false, bypassBatchWindow: bypassBatchWindow)
     }
 
     func flush() async {
@@ -70,27 +88,37 @@ actor AnalyticsSyncEngine {
         await performSync(force: true)
     }
 
-    private func performSync(force: Bool) async {
+    private func performSync(force: Bool, bypassBatchWindow: Bool = false) async {
         if !force {
             if consecutiveFailures > 0, let lastSyncAttempt {
                 let backoff = backoffDuration(failures: consecutiveFailures)
                 guard clock.now().timeIntervalSince(lastSyncAttempt) >= backoff else { return }
             }
-            if let nextNormalSyncCheckAt, clock.now() < nextNormalSyncCheckAt { return }
+            if !bypassBatchWindow, let nextNormalSyncCheckAt, clock.now() < nextNormalSyncCheckAt { return }
         }
+
+        // Only the signed-in user's own rows, and only while someone is
+        // signed in. Another account's leftovers are never sent under this
+        // token — that would credit their plays to this user.
+        guard let owner = currentOwnerID() else { return }
 
         isSyncing = true
         defer { isSyncing = false }
 
         do {
+            try store.reconcileOwnership(
+                currentOwnerID: owner,
+                foreignCutoff: clock.now().addingTimeInterval(-Self.foreignRowMaxAge)
+            )
+
             if force {
-                try await flushAllChunked()
+                try await flushAllChunked(owner: owner)
                 return
             }
 
-            let events = try store.oldestBatch(limit: Self.maxEventsPerBatch)
+            let events = try store.oldestBatch(limit: Self.maxEventsPerBatch, ownerID: owner)
             guard !events.isEmpty else { return }
-            guard shouldRunNormalSync(events: events) else {
+            guard bypassBatchWindow || shouldRunNormalSync(events: events) else {
                 scheduleNextNormalSyncCheck(events: events)
                 return
             }
@@ -125,9 +153,9 @@ actor AnalyticsSyncEngine {
 
     /// Sends every queued event in capped chunks; stops (leaving the
     /// remainder queued for the next trigger) on the first failed chunk.
-    private func flushAllChunked() async throws {
+    private func flushAllChunked(owner: String) async throws {
         while true {
-            let events = try store.oldestBatch(limit: Self.maxEventsPerBatch)
+            let events = try store.oldestBatch(limit: Self.maxEventsPerBatch, ownerID: owner)
             guard !events.isEmpty else { break }
 
             lastSyncAttempt = clock.now()

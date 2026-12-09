@@ -31,18 +31,15 @@ import UIKit
 ///   and restoring playback into the UI) isn't built here — see
 ///   `AudioEngine.persistPlaybackPosition`'s doc comment for why. Only the
 ///   WRITE half (already in `AudioEngine`) ships.
-/// - Progress-poll cadence is a flat 2s regardless of foreground/background
-///   (Dart throttles to 5s in background to save CPU/battery while a
-///   suspended isolate can't run anyway) — this engine's own background
-///   execution comes from the `.playback` audio session category, which has
-///   no equivalent suspension concern, so the simpler flat interval doesn't
-///   cost correctness, only a small, unmeasured amount of extra background
-///   CPU relative to Dart's own throttle.
+/// - Progress polling sleeps until the next milestone (or the last 15% of
+///   the track, where repeat-one loops are detected) instead of waking every
+///   2s for the whole song — see `startProgressPolling`.
 @MainActor
 final class PlaybackAnalyticsRecorder {
     private static let progressMilestones = [10, 25, 50, 75, 95]
     private static let maxDailyLoopsPerSong = 20
     private static let progressPollInterval: Duration = .seconds(2)
+    private static let progressPollMS = 2_000
 
     private let engine: AudioEngine
     private let queueController: QueueController
@@ -313,6 +310,9 @@ final class PlaybackAnalyticsRecorder {
         seekedSincePoll = true
         let type: PlaybackEventKind = to > from ? .seekForward : .seekBackward
         insertTrackingEvent(type: type, positionMS: Int(to * 1000))
+        // Re-arm the poll from the new position (only while it's running —
+        // a paused session stays at zero wake-ups until resume).
+        if progressTask != nil { startProgressPolling() }
     }
 
     /// The current song started again from the top: repeat-one, or a
@@ -358,16 +358,41 @@ final class PlaybackAnalyticsRecorder {
 
     // MARK: - Progress milestones
 
+    /// Wakes only when there is something to observe: the next unfired
+    /// milestone, or the last 15% of the track, where repeat-one's wrap back
+    /// to the start has to be caught (`checkProgressMilestones`). It used to
+    /// wake the main actor every 2 s for the whole song — ~1,800 wake-ups an
+    /// hour of listening — to notice five crossings. Now a typical song costs
+    /// a handful of wake-ups plus the 2 s cadence over its final stretch.
+    /// A seek re-arms it (`recordSeek`), so a jump can't outrun a long sleep.
     private func startProgressPolling() {
         progressTask?.cancel()
         guard songDurationMS > 0 else { return }
         progressTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.progressPollInterval)
+                let delay = self?.nextProgressPollDelay() ?? Self.progressPollInterval
+                try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
                 self?.checkProgressMilestones()
             }
         }
+    }
+
+    /// Never shorter than the 2 s poll, never longer than 30 s (a long sleep
+    /// is re-validated against the real position when it ends anyway).
+    private func nextProgressPollDelay() -> Duration {
+        guard songDurationMS > 0 else { return Self.progressPollInterval }
+        let positionMS = Int(engine.currentPosition * 1000)
+        let loopWindowStartMS = Int(Double(songDurationMS) * 0.85)
+        if positionMS >= loopWindowStartMS - Self.progressPollMS { return Self.progressPollInterval }
+
+        var targetMS = loopWindowStartMS
+        for milestone in Self.progressMilestones where !firedMilestones.contains(milestone) {
+            let ms = Int((Double(songDurationMS) * Double(milestone) / 100).rounded(.up))
+            if ms > positionMS { targetMS = min(targetMS, ms) }
+        }
+        let waitMS = min(max(targetMS - positionMS + 250, Self.progressPollMS), 30_000)
+        return .milliseconds(waitMS)
     }
 
     private func checkProgressMilestones() {

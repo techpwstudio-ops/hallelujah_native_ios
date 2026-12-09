@@ -91,12 +91,38 @@ actor ArtworkImageCache {
         inFlight[key] = nil
 
         if let result {
-            // Cost in decoded bytes (4 per pixel) so `totalCostLimit` is a real
-            // memory bound.
-            let pixels = Int(result.image.size.width * result.image.scale * result.image.size.height * result.image.scale)
-            cache.setObject(result.image, forKey: key as NSString, cost: pixels * 4)
+            store(result.image, forKey: key)
         }
         return result?.image
+    }
+
+    /// The image for `url` if it can be had WITHOUT the network: decoded in
+    /// memory, or its bytes on disk (`OfflineArtworkStore` / `ArtworkDiskCache`).
+    /// Never fetches. `ArtworkView` asks this first for the size it wants and
+    /// then for each smaller variant, so a slow network shows the best copy
+    /// already on the phone instantly instead of a grey box.
+    func cachedImage(for url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        let key = cacheKey(url: url, maxPixelSize: maxPixelSize)
+        if let cached = cache.object(forKey: key as NSString) {
+            return cached
+        }
+        guard let result = await Self.decodeFromDisk(url: url, maxPixelSize: maxPixelSize) else { return nil }
+        store(result.image, forKey: key)
+        return result.image
+    }
+
+    /// Off the actor: a disk read plus a decode shouldn't queue every other
+    /// artwork request behind it.
+    private static func decodeFromDisk(url: URL, maxPixelSize: CGFloat) async -> SendableImage? {
+        guard let data = OfflineArtworkStore.data(for: url) ?? ArtworkDiskCache.data(for: url) else { return nil }
+        return downsample(data, maxPixelSize: maxPixelSize).map(SendableImage.init)
+    }
+
+    private func store(_ image: UIImage, forKey key: String) {
+        // Cost in decoded bytes (4 per pixel) so `totalCostLimit` is a real
+        // memory bound.
+        let pixels = Int(image.size.width * image.scale * image.size.height * image.scale)
+        cache.setObject(image, forKey: key as NSString, cost: pixels * 4)
     }
 
     /// `S3Service.headersFor` (`s3_service.dart:315-323`): a proxy URL needs
@@ -159,7 +185,14 @@ actor ArtworkImageCache {
             }
         }
         guard let data else { return nil }
+        return downsample(data, maxPixelSize: maxPixelSize)
+    }
 
+    /// Never upscales: ImageIO caps the thumbnail at the source's own size, so
+    /// a 128 px `sm` asked for at a 1000 px box comes back at 128 px and is
+    /// stretched by the view — cheap in memory, soft on screen, which is
+    /// exactly what a placeholder should be.
+    private static func downsample(_ data: Data, maxPixelSize: CGFloat) -> UIImage? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions) else { return nil }
 

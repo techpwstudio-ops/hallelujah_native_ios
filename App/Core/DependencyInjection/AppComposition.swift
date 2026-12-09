@@ -546,11 +546,23 @@ enum AppComposition {
             client: HTTPClient(configuration: configuration, authProvider: session),
             currentUserStore: currentUserStore
         )
-        let analyticsEngine = AnalyticsSyncEngine(store: analyticsStore, clock: SystemClock()) { events, force in
+        // Who owns what gets queued: seeded from the persisted user so a play
+        // restored at launch is owned, then kept in step with sign-in/out.
+        let analyticsOwner = AnalyticsOwner(initialUserID: currentUserStore.initialUserID)
+        Task { await currentUserStore.observeUserID { analyticsOwner.set($0) } }
+        let analyticsEngine = AnalyticsSyncEngine(
+            store: analyticsStore,
+            clock: SystemClock(),
+            currentOwnerID: { analyticsOwner.current }
+        ) { events, force in
             await analyticsUploader.upload(events, force: force)
         }
-        let analyticsService = AnalyticsService(store: analyticsStore, engine: analyticsEngine)
+        let analyticsService = AnalyticsService(store: analyticsStore, engine: analyticsEngine, owner: analyticsOwner)
         container.register((any AnalyticsTracking).self) { analyticsService }
+        // Going to the background uploads what's pending. Retained for the
+        // process lifetime by the container registration.
+        let analyticsBackgroundSync = AnalyticsBackgroundSync(analytics: analyticsService)
+        container.register(AnalyticsBackgroundSync.self) { analyticsBackgroundSync }
 
         // T38 — a captured shared instance, same reasoning as `homeFeedCache`/
         // `currentUserStore` above: backs a future Home "Continue Your

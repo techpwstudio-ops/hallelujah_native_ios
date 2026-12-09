@@ -177,6 +177,7 @@ struct EmptyMarkerDTO: Decodable, Sendable {}
 struct SongAudioURLsDTO: Decodable, Sendable {
     let original: String?
     let low: String?
+    let lite: String?
     let standard: String?
     let high: String?
 }
@@ -441,7 +442,8 @@ extension SongDTO {
                 original: audioUrls?.original.flatMap(URL.init(string:)),
                 low: audioUrls?.low.flatMap(URL.init(string:)),
                 standard: audioUrls?.standard.flatMap(URL.init(string:)),
-                high: audioUrls?.high.flatMap(URL.init(string:))
+                high: audioUrls?.high.flatMap(URL.init(string:)),
+                lite: audioUrls?.lite.flatMap(URL.init(string:))
             ),
             duration: duration,
             language: sanitized(language),

@@ -18,6 +18,7 @@ extension Song {
         isFavorited: Bool = false,
         videoFile: String? = nil,
         audioFile: String? = nil,
+        audioVariants: String? = nil,
         videoVariants: String? = nil,
         videoSource: VideoSourceInfo? = nil
     ) -> Song {
@@ -25,7 +26,7 @@ extension Song {
             id: id, title: title, description: nil, type: type,
             image: image, imageVariants: imageVariants,
             rectangleImage: rectangleImage, rectangleImageVariants: rectangleImageVariants,
-            audioFile: audioFile, audioVariants: nil,
+            audioFile: audioFile, audioVariants: audioVariants,
             audioUrls: SongAudioURLs(original: nil, low: nil, standard: nil, high: nil),
             duration: duration, language: nil, releaseDate: nil,
             plays: nil, likes: nil, shares: nil, downloads: nil,

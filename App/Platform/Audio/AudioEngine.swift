@@ -168,6 +168,21 @@ final class AudioEngine {
     /// `.failed` — `FailedToPlayToEndTime` never fires for it.
     private var currentItemStatusObservation: NSKeyValueObservation?
     nonisolated(unsafe) private var timeObserverToken: Any?
+    nonisolated(unsafe) private var accessLogObserver: NSObjectProtocol?
+
+    /// Slow-network evidence for `NetworkQualityMonitor`: stalls, slow starts
+    /// and clean plays of the current item.
+    @ObservationIgnored private var stallDetector = PlaybackStallDetector()
+    /// Re-feeds the detector while the player waits: the periodic time
+    /// observer is silent while time stands still, which is exactly a stall.
+    @ObservationIgnored private var stallTickTask: Task<Void, Never>?
+    /// The quality each streamed item was built at, so a lowered network cap
+    /// reloads only an item that is above it.
+    @ObservationIgnored private var itemQualities: [ObjectIdentifier: AudioQuality] = [:]
+    /// The last time a lowered cap reloaded the current song. A reload drops
+    /// the buffer, so two in a row would only make things worse.
+    @ObservationIgnored private var lastNetworkDropAt: Date?
+    private static let networkDropDebounce: TimeInterval = 30
 
     init(
         proxyBaseURL: URL,
@@ -192,6 +207,12 @@ final class AudioEngine {
         observeItemFailures()
         observePlayerAdvance()
         addTimeObserver()
+        observeAccessLog()
+        NetworkQualityMonitor.shared.setLoweredHandler { [weak self] cap in
+            Task { @MainActor in
+                await self?.networkCapLowered(to: cap)
+            }
+        }
     }
 
     deinit {
@@ -199,6 +220,7 @@ final class AudioEngine {
         if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
         if let itemFailureObserver { NotificationCenter.default.removeObserver(itemFailureObserver) }
         if let mediaResetObserver { NotificationCenter.default.removeObserver(mediaResetObserver) }
+        if let accessLogObserver { NotificationCenter.default.removeObserver(accessLogObserver) }
         if let timeObserverToken { player.removeTimeObserver(timeObserverToken) }
         keepAliveTask?.cancel()
     }
@@ -794,6 +816,8 @@ final class AudioEngine {
     }
 
     private func applyTimeControlStatus(_ timeControlStatus: AVPlayer.TimeControlStatus) {
+        feedStallDetector()
+        updateStallTick(timeControlStatus)
         // Audio actually coming out always wins over an earlier failure.
         // `.failed` used to be sticky: once one item failed (typically a
         // lookahead item while locked), the queue moved on and kept playing
@@ -824,6 +848,7 @@ final class AudioEngine {
                     self.pendingSeek = nil
                 }
                 self.currentPosition = time.seconds
+                self.feedStallDetector()
                 if let duration = self.player.currentItem?.duration, duration.isNumeric, duration.seconds.isFinite {
                     self.currentItemDuration = duration.seconds
                 }
@@ -862,7 +887,91 @@ final class AudioEngine {
             ]
         }
         let asset = AVURLAsset(url: resolved.url, options: options)
-        return AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: asset)
+        // Drop entries for items that left the queue; the dictionary is only
+        // ever read for the current item.
+        itemQualities = itemQualities.filter { itemSongIDs[$0.key] != nil }
+        itemQualities[ObjectIdentifier(item)] = resolved.quality
+        return item
+    }
+
+    // MARK: - Network quality
+
+    /// One reading of the player for `PlaybackStallDetector`. The track is the
+    /// ITEM, not the song: a quality reload swaps in a new item that has to
+    /// buffer, and counting that as a stall would lower the cap again, and
+    /// again, all the way down.
+    private func feedStallDetector(now: Date = Date()) {
+        let item = player.currentItem
+        let songID = item.flatMap { itemSongIDs[ObjectIdentifier($0)] }
+        let track = item.flatMap { item in songID.map { "\($0)#\(ObjectIdentifier(item).hashValue)" } }
+        let isLocal = songID.map { localFileURLProvider?($0) != nil } ?? false
+        let events = stallDetector.update(
+            track: track,
+            isLocal: isLocal,
+            playing: player.timeControlStatus != .paused,
+            sounding: player.timeControlStatus == .playing,
+            now: now
+        )
+        for event in events {
+            switch event {
+            case .stall, .slowStart:
+                logger.info("playback \(event == .stall ? "stalled" : "started slowly") on song \(songID ?? "?"); lowering the network cap")
+                NetworkQualityMonitor.shared.recordStall(now: now)
+            case .cleanPlay:
+                NetworkQualityMonitor.shared.recordCleanPlay(now: now)
+            }
+        }
+    }
+
+    private func updateStallTick(_ timeControlStatus: AVPlayer.TimeControlStatus) {
+        guard timeControlStatus == .waitingToPlayAtSpecifiedRate else {
+            stallTickTask?.cancel()
+            stallTickTask = nil
+            return
+        }
+        guard stallTickTask == nil else { return }
+        stallTickTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled else { return }
+                self.feedStallDetector()
+            }
+        }
+    }
+
+    /// AVPlayer's own download rate, from each new access-log entry. Comes
+    /// from the CDN transfer itself, so unlike an API timing it is not slowed
+    /// by server work. Downloaded files say nothing about the network.
+    private func observeAccessLog() {
+        accessLogObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemNewAccessLogEntry,
+            object: nil,
+            queue: nil
+        ) { @Sendable notification in
+            guard let item = notification.object as? AVPlayerItem,
+                  (item.asset as? AVURLAsset)?.url.isFileURL == false,
+                  let bitrate = item.accessLog()?.events.last?.observedBitrate
+            else { return }
+            NetworkQualityMonitor.shared.recordObservedBitrate(bitrate)
+        }
+    }
+
+    /// The connection got worse: move the current song down now, rather than
+    /// let it stall until the next one. Only when it is streamed above the new
+    /// cap, a lower file really exists, and no such reload happened in the
+    /// last `networkDropDebounce`.
+    private func networkCapLowered(to cap: AudioQuality, now: Date = Date()) async {
+        guard let item = player.currentItem,
+              let current = itemQualities[ObjectIdentifier(item)], cap < current,
+              let song = currentSong, localFileURLProvider?(song.id) == nil,
+              let lower = sourceResolver.resolve(song: song, targetQuality: cap), lower.quality < current,
+              (item.asset as? AVURLAsset)?.url != lower.url
+        else { return }
+        if let lastNetworkDropAt, now.timeIntervalSince(lastNetworkDropAt) < Self.networkDropDebounce { return }
+        lastNetworkDropAt = now
+        logger.info("network cap fell to \(cap.rawValue); reloading song \(song.id) from \(current.rawValue)")
+        await reloadSourcesAtCurrentPosition()
     }
 
     // MARK: - Error recovery
