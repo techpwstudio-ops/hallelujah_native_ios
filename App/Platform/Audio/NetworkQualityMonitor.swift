@@ -110,6 +110,7 @@ final class NetworkQualityMonitor: @unchecked Sendable {
 
     /// Pure: the rung a download rate can sustain with room to buffer.
     static func cap(forKbps kbps: Double) -> AudioQuality {
+        if kbps < 200 { return .lite }
         if kbps < 350 { return .low }
         if kbps < 600 { return .standard }
         return .high
@@ -148,12 +149,14 @@ final class NetworkQualityMonitor: @unchecked Sendable {
     private static func lower(_ quality: AudioQuality) -> AudioQuality {
         switch quality {
         case .high: .standard
-        case .standard, .low: .low
+        case .standard: .low
+        case .low, .lite: .lite
         }
     }
 
     private static func raise(_ quality: AudioQuality) -> AudioQuality {
         switch quality {
+        case .lite: .low
         case .low: .standard
         case .standard, .high: .high
         }

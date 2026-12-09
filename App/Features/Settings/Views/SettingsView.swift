@@ -318,7 +318,7 @@ struct SettingsView: View {
 private extension AudioQuality {
     var settingsLabel: String {
         switch self {
-        case .low: String(localized: "Data Saver")
+        case .lite, .low: String(localized: "Data Saver")
         case .standard: String(localized: "Standard")
         case .high: String(localized: "High Quality")
         }

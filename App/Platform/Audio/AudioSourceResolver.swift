@@ -48,6 +48,9 @@ struct AudioSourceResolver: Sendable {
         case .high: [(.high, song.audioUrls.high), (.standard, song.audioUrls.standard), (.low, song.audioUrls.low)]
         case .standard: [(.standard, song.audioUrls.standard), (.low, song.audioUrls.low)]
         case .low: [(.low, song.audioUrls.low)]
+        // A song from before the lite rung has none: `low` is the best
+        // there is for a weak connection.
+        case .lite: [(.lite, song.audioUrls.lite), (.low, song.audioUrls.low)]
         }
         for (quality, url) in candidates {
             if let url, Self.isPresignedURLValid(url, outlasting: song.duration) {
@@ -143,10 +146,11 @@ struct AudioSourceResolver: Sendable {
             else { return nil }
             return (quality, token)
         }
-        return ranked
-            .filter { $0.0 <= targetQuality }
-            .max { $0.0 < $1.0 }
-            .map { (quality: $0.0, fileName: $0.1) }
+        // Nothing at or below the target (`lite` asked of a song encoded before
+        // it existed): the smallest variant there is, never the original.
+        let pick = ranked.filter { $0.0 <= targetQuality }.max { $0.0 < $1.0 }
+            ?? ranked.min { $0.0 < $1.0 }
+        return pick.map { (quality: $0.0, fileName: $0.1) }
     }
 
     private static func replacingFileName(in key: String, with fileName: String) -> String {

@@ -11,8 +11,10 @@ struct SongAudioURLs: Sendable, Equatable {
     let low: URL?
     let standard: URL?
     let high: URL?
+    /// Only on songs encoded (or backfilled) after the lite rung existed.
+    var lite: URL? = nil
 
-    var isEmpty: Bool { original == nil && low == nil && standard == nil && high == nil }
+    var isEmpty: Bool { original == nil && lite == nil && low == nil && standard == nil && high == nil }
 }
 
 /// The original upload behind an episode's silent video (`videoVariantsMeta.source`). Every field is

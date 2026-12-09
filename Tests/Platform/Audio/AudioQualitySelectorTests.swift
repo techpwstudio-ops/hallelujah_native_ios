@@ -68,7 +68,8 @@ struct AudioQualitySelectorTests {
     @Test func qualityIsOrderedLowToHigh() {
         #expect(AudioQuality.low < .standard)
         #expect(AudioQuality.standard < .high)
-        #expect(AudioQuality.allCases.sorted() == [.low, .standard, .high])
+        #expect(AudioQuality.lite < .low)
+        #expect(AudioQuality.allCases.sorted() == [.lite, .low, .standard, .high])
     }
 }
 
@@ -79,13 +80,15 @@ struct NetworkQualityMonitorTests {
         #expect(NetworkQualityMonitor().cap(now: t0) == .high)
     }
 
-    @Test func eachStallLowersOneRungNeverBelowLow() {
+    @Test func eachStallLowersOneRungNeverBelowLite() {
         let monitor = NetworkQualityMonitor()
         monitor.recordStall(now: t0)
         #expect(monitor.cap(now: t0) == .standard)
         monitor.recordStall(now: t0)
-        monitor.recordStall(now: t0)
         #expect(monitor.cap(now: t0) == .low)
+        monitor.recordStall(now: t0)
+        monitor.recordStall(now: t0)
+        #expect(monitor.cap(now: t0) == .lite)
     }
 
     @Test func theLoweredCapIsHeldThenClimbsOneRungPerHold() {
@@ -114,7 +117,8 @@ struct NetworkQualityMonitorTests {
     }
 
     @Test func bitrateThresholdsLeaveRoomToBuffer() {
-        #expect(NetworkQualityMonitor.cap(forKbps: 120) == .low)
+        #expect(NetworkQualityMonitor.cap(forKbps: 120) == .lite)
+        #expect(NetworkQualityMonitor.cap(forKbps: 250) == .low)
         #expect(NetworkQualityMonitor.cap(forKbps: 400) == .standard)
         #expect(NetworkQualityMonitor.cap(forKbps: 2_000) == .high)
     }
