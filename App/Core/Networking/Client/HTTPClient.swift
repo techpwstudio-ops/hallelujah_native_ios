@@ -38,7 +38,9 @@ final class HTTPClient: Sendable {
             // Dio: connectTimeout 10s / receiveTimeout 30s / sendTimeout 60s.
             // URLSession has no separate connect-timeout knob; timeoutIntervalForRequest
             // (max idle time waiting for data) is the closest match to receiveTimeout.
-            sessionConfiguration.timeoutIntervalForRequest = 30
+            // 20 s of silence, matching Dio's receiveTimeout. It was 30 s, which
+            // the retry below turned into up to ~90 s of spinner on a weak signal.
+            sessionConfiguration.timeoutIntervalForRequest = 20
             sessionConfiguration.timeoutIntervalForResource = 60
             // Dio keeps no HTTP cache; URLSession's default one can answer a
             // GET from disk (several "write" routes are GETs, e.g. the
@@ -84,6 +86,7 @@ final class HTTPClient: Sendable {
             }
         }
 
+        UserChangeClock.record(method: endpoint.method, path: endpoint.path, statusCode: response.statusCode)
         return finalised(response, silent: isSilent)
     }
 
@@ -113,7 +116,7 @@ final class HTTPClient: Sendable {
             return HTTPResponse(statusCode: httpResponse.statusCode, data: data)
         } catch let error as URLError where Self.isRetryable(error)
             && HTTPRequestPolicy.allowsRetry(method: endpoint.method, path: endpoint.path)
-            && attempt < Self.maxAttempts - 1 {
+            && attempt < Self.attemptLimit(for: error) - 1 {
             let delayMilliseconds = 500 * (attempt + 1)
             logger.warning("\(endpoint.path) failed (\(error.code.rawValue)), retrying in \(delayMilliseconds)ms")
             try? await Task.sleep(for: .milliseconds(delayMilliseconds))
@@ -130,6 +133,15 @@ final class HTTPClient: Sendable {
             }
             throw APIError.transport(error)
         }
+    }
+
+    /// A timeout gets one retry, not two: the connection was too slow to answer
+    /// within `timeoutIntervalForRequest`, and a third identical wait rarely
+    /// ends differently - it only stretches the spinner. Fast failures (lost
+    /// connection, DNS) cost nothing to retry and keep the full schedule.
+    /// Same rule as `_RetryInterceptor` in the Flutter app.
+    static func attemptLimit(for error: URLError) -> Int {
+        error.code == .timedOut ? 2 : maxAttempts
     }
 
     /// Connection timeout / receive timeout / send timeout / connection error —
@@ -160,11 +172,11 @@ final class HTTPClient: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = endpoint.method.rawValue
         request.httpBody = body
-        request.allHTTPHeaderFields = await headers()
+        request.allHTTPHeaderFields = await headers(patientAppCheck: endpoint.path == Endpoint.sendAnalyticsData.path)
         return request
     }
 
-    private func headers() async -> [String: String] {
+    private func headers(patientAppCheck: Bool) async -> [String: String] {
         let token = await authProvider?.validAccessToken() ?? ""
         // `buildHeaders()` (`DioService.dart`): app-check-token, device-id,
         // device-model, os, app-version, build-number. Several endpoints
@@ -172,7 +184,7 @@ final class HTTPClient: Sendable {
         // `createPaymentRequest` resolve `providerPlanId` to a real Apple
         // product ID from it — omitting it silently defaults the platform to
         // `"web"` and no plan ever becomes purchasable).
-        var headers = await headerProvider.headers()
+        var headers = await headerProvider.headers(patientAppCheck: patientAppCheck)
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json"
         headers["Authorization"] = "Bearer \(token)"

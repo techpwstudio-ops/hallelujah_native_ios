@@ -120,3 +120,22 @@ struct HTTPRequestPolicyTests {
         #expect((object["raw"] as? [Int]) == [1, 2])
     }
 }
+
+struct UserChangeClockTests {
+    @Test func listChangingWritesCount() {
+        #expect(UserChangeClock.isListChange(method: .post, path: "/song/toggle/favorite", statusCode: 200))
+        #expect(UserChangeClock.isListChange(method: .post, path: "/library/user-playlist", statusCode: 201))
+        #expect(UserChangeClock.isListChange(method: .delete, path: "/creators/un-follow", statusCode: 200))
+        #expect(UserChangeClock.isListChange(method: .get, path: "/library/items/song/1/toggle", statusCode: 200))
+    }
+
+    @Test func readsFailuresAndBackgroundPostsDoNot() {
+        // A read of a list is not a change to it.
+        #expect(!UserChangeClock.isListChange(method: .get, path: "/library/user-playlist", statusCode: 200))
+        // A refused write changed nothing.
+        #expect(!UserChangeClock.isListChange(method: .post, path: "/song/toggle/favorite", statusCode: 500))
+        // Launch-time and background posts must not switch the slow-network path off.
+        #expect(!UserChangeClock.isListChange(method: .post, path: "/analytics/track", statusCode: 200))
+        #expect(!UserChangeClock.isListChange(method: .post, path: "/user/notification-topics/sync", statusCode: 200))
+    }
+}

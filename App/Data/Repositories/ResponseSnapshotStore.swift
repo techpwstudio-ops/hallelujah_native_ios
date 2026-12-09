@@ -10,8 +10,9 @@ import Foundation
 /// a live response takes, so there is no second schema to drift (same idea as
 /// `HomeFeedCache`).
 ///
-/// Used ONLY as a fallback after a transport failure (`HTTPClient.sendReadSnapshot`):
-/// a response from the server always wins and overwrites the snapshot. Not
+/// Used by `HTTPClient.sendReadSnapshot` after a transport failure, and on a
+/// slow network once the live request has taken longer than
+/// `snapshotSlowNetworkWait`; the live reply still overwrites the snapshot. Not
 /// used for page 2+, which a user can't scroll to without page 1 having loaded.
 ///
 /// Lives in Application Support (not Caches) because "my library" is the
@@ -53,7 +54,10 @@ enum ResponseSnapshotStore {
         trimIfNeeded()
     }
 
-    static func data(for key: String) -> Data? {
+    /// `notBefore` also rejects a copy saved before that moment. The
+    /// slow-network path passes `UserChangeClock.lastChangeAt`, so a list saved
+    /// before the user's last like / new playlist is never shown as current.
+    static func data(for key: String, notBefore: Date? = nil) -> Data? {
         lock.lock()
         defer { lock.unlock() }
         guard let file = file(for: key),
@@ -61,6 +65,7 @@ enum ResponseSnapshotStore {
               let modified = attributes[.modificationDate] as? Date,
               Date().timeIntervalSince(modified) < maxAge
         else { return nil }
+        if let notBefore, modified < notBefore { return nil }
         return try? Data(contentsOf: file)
     }
 
@@ -90,28 +95,126 @@ enum ResponseSnapshotStore {
     }
 }
 
+/// When the user last changed something a snapshot-backed list shows, so the
+/// slow-network path never serves a list saved before that change. Only the
+/// writes below count: counting every POST would switch the feature off on
+/// every launch, because launch itself posts (device/topic sync, analytics).
+/// Mirrors `_MutationClockInterceptor` in the Flutter app's `DioService.dart`.
+enum UserChangeClock {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var stamp: Date?
+
+    /// Path fragments of the writes that change a snapshot-backed list.
+    static let listChangingPaths = [
+        "/toggle", // favourite song, library item, playlist visibility, VOTD likes
+        "/creators/follow",
+        "/creators/un-follow",
+        "/library/", // user playlists: create, attach, detach, follow, delete
+        "/report", // report / undo-report hide a song from lists
+        "/undo-report",
+        "/save/languages", // content languages change genre and artist lists
+    ]
+
+    static var lastChangeAt: Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stamp
+    }
+
+    /// Whether a reply to this request means a saved list may now be out of date.
+    static func isListChange(method: HTTPMethod, path: String, statusCode: Int) -> Bool {
+        (200..<300).contains(statusCode)
+            && (method != .get || path.contains("/toggle"))
+            && listChangingPaths.contains(where: { path.contains($0) })
+    }
+
+    static func record(method: HTTPMethod, path: String, statusCode: Int, now: Date = Date()) {
+        guard isListChange(method: method, path: path, statusCode: statusCode) else { return }
+        lock.lock()
+        stamp = now
+        lock.unlock()
+    }
+
+}
+
 extension HTTPClient {
-    /// `send`, plus a disk snapshot of a successful reply and a replay of that
-    /// snapshot when - and only when - the request never got any response
-    /// (no connection, timeout, DNS). An HTTP error status is returned as-is:
-    /// it is the server talking, and masking it with old data would hide real
-    /// problems (an expired subscription, a deleted playlist).
+    /// How long a snapshot-backed read waits for the server before showing the
+    /// saved copy instead. Long enough that a normal connection always answers
+    /// live, short enough that a weak one does not look broken.
+    static let snapshotSlowNetworkWait: Duration = .milliseconds(2500)
+
+    /// `send`, plus a disk snapshot of a successful reply, used two ways:
+    ///
+    /// - **Slow network:** when a saved copy exists and the live request has
+    ///   not answered within `snapshotSlowNetworkWait`, the copy is returned so
+    ///   the screen paints, and the live request carries on and refreshes the
+    ///   copy for next time. Before this a slow but working connection never
+    ///   "failed", so the copy was never used and the user sat on a spinner for
+    ///   up to ~90 s of 30 s timeouts and retries.
+    /// - **No response at all** (no connection, timeout, DNS): the copy is
+    ///   replayed, as before.
+    ///
+    /// A reply that arrives within the wait always wins. An HTTP error status is
+    /// returned as-is: it is the server talking, and masking it with old data
+    /// would hide real problems (an expired subscription, a deleted playlist).
     ///
     /// Pass `snapshot: false` for page 2 and beyond.
     func sendReadSnapshot(_ endpoint: Endpoint, snapshot: Bool = true) async throws -> HTTPResponse {
         guard snapshot else { return try await send(endpoint) }
         let key = endpoint.path
-        do {
-            let response = try await send(endpoint)
+
+        // Silent: when the copy answers instead, a "no connection" toast over a
+        // working screen would be the only thing wrong with it. Toasts for the
+        // reply the caller actually receives are raised below.
+        let live = Task { () throws -> HTTPResponse in
+            let response = try await self.send(endpoint, silent: true)
             if response.statusCode == 200 {
                 ResponseSnapshotStore.store(response.data, for: key)
             }
+            return response
+        }
+
+        let finished = Task { () -> Bool in
+            _ = await live.result
+            return true
+        }
+        let answeredInTime = await AsyncDeadline.value(of: finished, within: Self.snapshotSlowNetworkWait) != nil
+        if !answeredInTime,
+           let cached = ResponseSnapshotStore.data(for: key, notBefore: UserChangeClock.lastChangeAt) {
+            // `live` keeps running and refreshes the copy for next time.
+            return HTTPResponse(statusCode: 200, data: cached)
+        }
+
+        do {
+            let response = try await live.value
+            Self.toastIfNeeded(response, endpoint: endpoint)
             return response
         } catch let error as APIError {
             if case .transport = error, let cached = ResponseSnapshotStore.data(for: key) {
                 return HTTPResponse(statusCode: 200, data: cached)
             }
+            if case .transport(let urlError) = error {
+                Self.transportToastIfNeeded(urlError, endpoint: endpoint)
+            }
             throw error
+        }
+    }
+
+    /// The 429 / 5xx toast `send` would have shown had it not run silent.
+    private static func toastIfNeeded(_ response: HTTPResponse, endpoint: Endpoint) {
+        guard !HTTPRequestPolicy.isSilent(path: endpoint.path),
+              let message = HTTPRequestPolicy.responseToast(statusCode: response.statusCode)
+        else { return }
+        Task { @MainActor in ToastCenter.shared.show(message) }
+    }
+
+    /// The closing "no connection" toast `send` would have shown.
+    private static func transportToastIfNeeded(_ error: URLError, endpoint: Endpoint) {
+        guard error.code != .cancelled, !HTTPRequestPolicy.isSilent(path: endpoint.path) else { return }
+        Task { @MainActor in
+            ToastCenter.shared.show(
+                HTTPRequestPolicy.transportToast(for: error, isOnline: ReachabilityBroadcast.shared.isOnline)
+            )
         }
     }
 }

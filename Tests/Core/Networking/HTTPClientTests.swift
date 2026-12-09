@@ -28,7 +28,7 @@ struct HTTPClientTests {
         let counter = AttemptCounter()
         let session = MockURLProtocol.makeSession { request in
             if counter.increment() < 3 {
-                throw URLError(.timedOut)
+                throw URLError(.networkConnectionLost)
             }
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
             return (response, Data("{}".utf8))
@@ -39,6 +39,18 @@ struct HTTPClientTests {
 
         #expect(response.statusCode == 200)
         #expect(counter.current == 3) // 2 failures + 1 success = HTTPClient.maxAttempts
+    }
+
+    @Test func aTimeoutIsRetriedOnceNotTwice() async throws {
+        let counter = AttemptCounter()
+        let session = MockURLProtocol.makeSession { _ in
+            counter.increment()
+            throw URLError(.timedOut)
+        }
+
+        let client = HTTPClient(configuration: .staging, session: session)
+        await #expect(throws: APIError.self) { try await client.send(.geoCountry) }
+        #expect(counter.current == 2) // a third identical wait only stretched the spinner
     }
 
     @Test func doesNotRetryOnHTTPErrorStatus() async throws {
