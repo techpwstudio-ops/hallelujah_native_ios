@@ -12,15 +12,18 @@ struct AudioQualitySelector: Sendable {
     private let keyValueStore: any KeyValueStoring
     private let batteryMonitor: any BatteryLevelMonitoring
     private let connectivityType: any ConnectivityTypeProviding
+    private let networkQuality: NetworkQualityMonitor
 
     init(
         keyValueStore: any KeyValueStoring,
         batteryMonitor: any BatteryLevelMonitoring,
-        connectivityType: any ConnectivityTypeProviding
+        connectivityType: any ConnectivityTypeProviding,
+        networkQuality: NetworkQualityMonitor = .shared
     ) {
         self.keyValueStore = keyValueStore
         self.batteryMonitor = batteryMonitor
         self.connectivityType = connectivityType
+        self.networkQuality = networkQuality
     }
 
     /// `OurSession.selectedAudioQuality`, default `.standard`. Written by
@@ -45,16 +48,20 @@ struct AudioQualitySelector: Sendable {
     /// `effectiveAudioQuality` × `streamableVariant`, combined the way
     /// `selectBestVariant` combines its two caps: take the stricter (lower)
     /// of the two, or the plan cap alone when there's no network reading yet.
+    /// Then lowered again to what the connection is actually carrying
+    /// (`NetworkQualityMonitor`: stalls, slow starts, AVPlayer's download
+    /// rate) — a connection TYPE says nothing about a weak signal.
     func targetQuality() async -> AudioQuality {
         let planCap: AudioQuality = if await batteryMonitor.isLowBattery {
             .low
         } else {
             await userSelectedQuality
         }
-        guard let connectionType = await connectivityType.currentConnectionType else {
-            return planCap
-        }
-        return min(planCap, Self.networkCap(for: connectionType))
+        let connectionType = await connectivityType.currentConnectionType
+        networkQuality.noteConnection(connectionType)
+        let measured = min(planCap, networkQuality.cap())
+        guard let connectionType else { return measured }
+        return min(measured, Self.networkCap(for: connectionType))
     }
 
     /// `streamableVariant` (`analytics_tracking_data_utils.dart:129-136`).
