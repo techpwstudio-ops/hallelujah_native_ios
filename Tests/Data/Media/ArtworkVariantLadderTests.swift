@@ -7,12 +7,16 @@ struct ArtworkVariantLadderTests {
 
     private func url(_ file: String) -> URL { URL(string: "\(base)/\(file)")! }
 
-    @Test func lgFallsBackToMdThenSm() {
-        #expect(ArtworkVariantLadder.smallerSiblings(of: url("lg.webp")) == [url("md.webp"), url("sm.webp")])
+    @Test func lg2FallsBackThroughBothGenerations() {
+        #expect(ArtworkVariantLadder.smallerSiblings(of: url("lg2.webp")) == ["lg", "md2", "md", "sm2", "sm"].map { url("\($0).webp") })
     }
 
-    @Test func mdFallsBackToSm() {
-        #expect(ArtworkVariantLadder.smallerSiblings(of: url("md.webp")) == [url("sm.webp")])
+    @Test func lgFallsBackToEverythingSmaller() {
+        #expect(ArtworkVariantLadder.smallerSiblings(of: url("lg.webp")) == ["md2", "md", "sm2", "sm"].map { url("\($0).webp") })
+    }
+
+    @Test func mdFallsBackToSmSizes() {
+        #expect(ArtworkVariantLadder.smallerSiblings(of: url("md.webp")) == [url("sm2.webp"), url("sm.webp")])
     }
 
     @Test func smHasNothingSmaller() {
@@ -29,6 +33,7 @@ struct ArtworkVariantLadderTests {
 
     @Test func lowDataCapsOnlyLg() {
         #expect(ArtworkVariantLadder.capped(url("lg.webp")) == url("md.webp"))
+        #expect(ArtworkVariantLadder.capped(url("lg2.webp")) == url("md2.webp"))
         #expect(ArtworkVariantLadder.capped(url("md.webp")) == url("md.webp"))
         #expect(ArtworkVariantLadder.capped(url("original.jpg")) == url("original.jpg"))
     }

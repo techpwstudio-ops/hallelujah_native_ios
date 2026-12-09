@@ -51,4 +51,14 @@ struct ArtworkURLResolverTests {
         #expect(fallback?.path == "/hallelujah/system/public/avatars/w.webp")
         #expect(fallback?.query == nil)
     }
+
+    /// The backend's sharper generation (192/480/1080) lives beside the old
+    /// files under new names; it is used only when the row lists it.
+    @Test func prefersGenerationTwoWhenListed() {
+        let path = "x/thumbnail-song/a/original.jpg"
+        let upgraded = resolver.resolve(path: path, variant: .lg, allowedVariants: "sm,md,lg,sm2,md2,lg2")
+        #expect(upgraded?.lastPathComponent == "lg2.webp")
+        let old = resolver.resolve(path: path, variant: .lg, allowedVariants: "sm,md,lg")
+        #expect(old?.lastPathComponent == "lg.webp")
+    }
 }

@@ -70,8 +70,8 @@ struct ArtworkURLResolver: Sendable {
         }
 
         if path.contains("/thumbnail-") || path.contains("/thumbnails") {
-            if let allowedVariants, allowedVariants.contains(variant.rawValue), !isSystemImage(path) {
-                let rewritten = rewritingFileName(in: path, to: "\(variant.rawValue).webp")
+            if let file = Self.variantFile(variant, allowedVariants: allowedVariants), !isSystemImage(path) {
+                let rewritten = rewritingFileName(in: path, to: "\(file).webp")
                 return URL(string: "https://\(cdnHost)/\(rewritten)")
             }
             return URL(string: "https://\(cdnHost)/\(path)")
@@ -82,6 +82,23 @@ struct ArtworkURLResolver: Sendable {
         }
 
         return proxyURL(path: path)
+    }
+
+    /// The variant FILE served for `variant`, or nil (load the original).
+    ///
+    /// The backend writes a second, sharper generation beside the first
+    /// (`sm2`/`md2`/`lg2` = 192/480/1080 px for square art, vs 128/320/640)
+    /// and lists it in `imageVariants`. Variants are cached as immutable, so a
+    /// new size is a new NAME, never a rewrite of `lg.webp`: prefer
+    /// `<variant>2` when listed (exact token), else the old name with the
+    /// same substring test as before, so nothing that worked changes.
+    /// Mirrors `S3Service.imageVariantFile` in the Flutter app.
+    static func variantFile(_ variant: ImageVariant, allowedVariants: String?) -> String? {
+        guard let allowedVariants, !allowedVariants.isEmpty else { return nil }
+        let upgraded = "\(variant.rawValue)2"
+        let tokens = allowedVariants.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if tokens.contains(upgraded) { return upgraded }
+        return allowedVariants.contains(variant.rawValue) ? variant.rawValue : nil
     }
 
     private func isSystemImage(_ path: String) -> Bool {
