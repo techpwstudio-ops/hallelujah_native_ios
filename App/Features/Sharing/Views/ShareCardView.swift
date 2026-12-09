@@ -133,7 +133,7 @@ struct ShareCardView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fill)
         } else {
-            ArtworkView(url: artworkURL, width: artworkWidth, height: artworkHeight, cornerRadius: Dimens.cornerRadiusSmall)
+            ArtworkView(url: artworkURL, width: artworkWidth, height: artworkHeight, cornerRadius: Dimens.cornerRadiusSmall, capsOnLowData: false)
         }
     }
 }
