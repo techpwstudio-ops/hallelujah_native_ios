@@ -30,4 +30,10 @@ extension Endpoint {
     /// reached for a web-checkout (Razorpay) subscription — Apple's is
     /// cancelled in the App Store.
     static let cancelSubscription = Endpoint.get("/premium/subscription/cancel")
+
+    /// `recordManageSubscriptionOpened` — `POST
+    /// /premium/subscription/manage-opened`, body `{store, intent}`; always
+    /// 204. Audit trail only: the App Store, not our API, does the cancel /
+    /// upgrade, so this tap is the server's only trace of it from the app.
+    static let manageSubscriptionOpened = Endpoint.post("/premium/subscription/manage-opened")
 }

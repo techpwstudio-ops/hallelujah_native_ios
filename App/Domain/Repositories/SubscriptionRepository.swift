@@ -39,4 +39,13 @@ protocol SubscriptionRepository: Sendable {
     /// `PaymentService.cancel` — cancels auto-renew; returns the refreshed
     /// `Membership` (its `subscription` now flagged cancelled).
     func cancelSubscription() async throws -> Membership?
+
+    /// Records that the user opened the App Store's subscription screen
+    /// (`intent`: cancel / upgrade / reactivate / manage). Best effort: never
+    /// throws, never blocks opening the store.
+    func recordManageSubscriptionOpened(store: String, intent: String) async
+}
+
+extension SubscriptionRepository {
+    func recordManageSubscriptionOpened(store: String, intent: String) async {}
 }

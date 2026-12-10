@@ -252,6 +252,60 @@ final class SubscriptionPlansViewModel {
         }
     }
 
+    // MARK: - Returning from the App Store's subscription screen
+
+    /// What changed while the user was in the store. Cancel / upgrade /
+    /// reactivate for an Apple subscription happen there, and the app used to
+    /// say nothing on return ("no confirmation after cancelling").
+    enum StoreReturnOutcome: Equatable {
+        case cancelled
+        case changed
+    }
+
+    private var subscriptionBeforeStore: Subscription?
+
+    /// Call just before presenting the store's subscription screen.
+    func willOpenStore(intent: String) {
+        subscriptionBeforeStore = subscription
+        let store = subscription?.providerName?.uppercased() ?? "APPLE"
+        let repository = subscriptionRepository
+        Task { await repository.recordManageSubscriptionOpened(store: store, intent: intent) }
+    }
+
+    /// Re-reads `/users/me` a few times (0s, 3s, 8s): the App Store's server
+    /// notification usually reaches our backend within seconds, but not always
+    /// before the user is back. Nil when nothing changed (they only looked).
+    func checkAfterStore() async -> StoreReturnOutcome? {
+        guard let before = subscriptionBeforeStore else { return nil }
+        subscriptionBeforeStore = nil
+        let auth = DependencyContainer.current.resolveIfRegistered((any AuthRepository).self)
+        var outcome: StoreReturnOutcome?
+        for wait in [0, 3, 8] {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            _ = try? await auth?.fetchCurrentUser()
+            membership = await membershipStore.membership
+            outcome = Self.storeChange(from: before, to: subscription)
+            if outcome != nil { break }
+        }
+        return outcome
+    }
+
+    /// Picks up a membership refreshed elsewhere (the app-wide foreground
+    /// refresh): this screen keeps its own copy, which used to go stale.
+    func syncMembership() async {
+        membership = await membershipStore.membership
+    }
+
+    static func storeChange(from before: Subscription, to after: Subscription?) -> StoreReturnOutcome? {
+        guard let after else { return nil }
+        if before.planId != after.planId { return .changed }
+        let wasRenewing = !before.isCanceled && before.autoRenew
+        let isRenewing = !after.isCanceled && after.autoRenew
+        if wasRenewing && !isRenewing { return .cancelled }
+        if !wasRenewing && isRenewing { return .changed }
+        return nil
+    }
+
     private static func message(for error: any Error) -> String {
         if let error = error as? StoreKitPurchaseManager.PurchaseError { return error.displayMessage }
         if let error = error as? SubscriptionError { return error.message }
