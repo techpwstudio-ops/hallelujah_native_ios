@@ -144,6 +144,15 @@ final class AudioEngine {
     /// `sourceResolver` in that case, same as today.
     var localFileURLProvider: ((_ songID: String) -> URL?)?
 
+    /// Play-time links (`PlayLinkStore`). Asked only when a song's list
+    /// links are missing or stale, so while the server still sends links in
+    /// lists this costs nothing. `nil` = straight to the proxy, as before.
+    @ObservationIgnored var playLinks: PlayLinkStore?
+
+    /// How many songs after the one being loaded ride along in its
+    /// play-link request, so they start from memory.
+    private static let playLinkLookahead = 4
+
     private var itemSongIDs: [ObjectIdentifier: String] = [:]
 
     /// Whether `songID` is loaded in the player: the current song, or an item
@@ -943,9 +952,18 @@ final class AudioEngine {
         }
 
         let quality = await qualitySelector.targetQuality()
-        let resolved = forceProxy
-            ? sourceResolver.resolveViaProxy(song: song, targetQuality: quality)
-            : sourceResolver.resolve(song: song, targetQuality: quality)
+        let resolved: AudioSourceResolver.ResolvedSource?
+        if forceProxy {
+            resolved = sourceResolver.resolveViaProxy(song: song, targetQuality: quality)
+        } else if let fromList = sourceResolver.resolvePresigned(urls: song.audioUrls, duration: song.duration, targetQuality: quality) {
+            resolved = fromList
+        } else if let fromPlayLink = await playLinkSource(for: song, quality: quality) {
+            resolved = fromPlayLink
+        } else {
+            // No list link and no play-time link in time: the file proxy,
+            // exactly what a build without play-time links does.
+            resolved = sourceResolver.resolveViaProxy(song: song, targetQuality: quality)
+        }
         guard let resolved else { return nil }
 
         var options: [String: Any] = [:]
@@ -963,6 +981,31 @@ final class AudioEngine {
         itemQualities = itemQualities.filter { itemSongIDs[$0.key] != nil }
         itemQualities[ObjectIdentifier(item)] = resolved.quality
         return item
+    }
+
+    /// A signed link handed out at play time, or nil (no store, the server
+    /// refused, or no answer within the store's wait limit).
+    private func playLinkSource(for song: Song, quality: AudioQuality) async -> AudioSourceResolver.ResolvedSource? {
+        guard let playLinks, song.audioFile?.isEmpty == false else { return nil }
+        let upcoming = upcomingSongIDsNeedingLinks(after: song.id, quality: quality)
+        guard let urls = await playLinks.links(for: song.id, upcoming: upcoming) else { return nil }
+        return sourceResolver.resolvePresigned(urls: urls, duration: song.duration, targetQuality: quality)
+    }
+
+    /// The next few queued songs that will need a play-time link: streamed
+    /// (not downloaded) and without a usable link of their own.
+    private func upcomingSongIDsNeedingLinks(after songID: String, quality: AudioQuality) -> [String] {
+        guard let start = logicalQueue.firstIndex(where: { $0.id == songID }) else { return [] }
+        var ids: [String] = []
+        for next in logicalQueue.dropFirst(start + 1) {
+            guard ids.count < Self.playLinkLookahead else { break }
+            guard next.audioFile?.isEmpty == false,
+                  localFileURLProvider?(next.id) == nil,
+                  !sourceResolver.hasUsableListLink(song: next, targetQuality: quality)
+            else { continue }
+            ids.append(next.id)
+        }
+        return ids
     }
 
     // MARK: - Network quality

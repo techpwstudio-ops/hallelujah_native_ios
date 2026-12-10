@@ -44,23 +44,38 @@ struct AudioSourceResolver: Sendable {
     /// when no optimized variant is available at all — the only case
     /// `SongAudioURLs.original` is ever populated (see its own doc comment).
     private func resolveCloudFront(song: Song, targetQuality: AudioQuality) -> ResolvedSource? {
+        resolvePresigned(urls: song.audioUrls, duration: song.duration, targetQuality: targetQuality)
+    }
+
+    /// Tier 1 on any set of signed links: the song's own (from a list) or
+    /// ones handed out at play time by `PlayLinkStore`
+    /// (`GET /play-links`, backend docs/features/play-time-links.md). Once the
+    /// server stops putting links in lists, `song.audioUrls` is empty and the
+    /// play-time links are what this sees.
+    func resolvePresigned(urls: SongAudioURLs, duration: Int?, targetQuality: AudioQuality) -> ResolvedSource? {
         let candidates: [(AudioQuality, URL?)] = switch targetQuality {
-        case .high: [(.high, song.audioUrls.high), (.standard, song.audioUrls.standard), (.low, song.audioUrls.low)]
-        case .standard: [(.standard, song.audioUrls.standard), (.low, song.audioUrls.low)]
-        case .low: [(.low, song.audioUrls.low)]
+        case .high: [(.high, urls.high), (.standard, urls.standard), (.low, urls.low)]
+        case .standard: [(.standard, urls.standard), (.low, urls.low)]
+        case .low: [(.low, urls.low)]
         // A song from before the lite rung has none: `low` is the best
         // there is for a weak connection.
-        case .lite: [(.lite, song.audioUrls.lite), (.low, song.audioUrls.low)]
+        case .lite: [(.lite, urls.lite), (.low, urls.low)]
         }
         for (quality, url) in candidates {
-            if let url, Self.isPresignedURLValid(url, outlasting: song.duration) {
+            if let url, Self.isPresignedURLValid(url, outlasting: duration) {
                 return ResolvedSource(url: url, quality: quality, requiresAuthHeader: false)
             }
         }
-        if let original = song.audioUrls.original, Self.isPresignedURLValid(original, outlasting: song.duration) {
+        if let original = urls.original, Self.isPresignedURLValid(original, outlasting: duration) {
             return ResolvedSource(url: original, quality: targetQuality, requiresAuthHeader: false)
         }
         return nil
+    }
+
+    /// Whether the song's own list links can play it at `targetQuality`
+    /// without a network call. False when the server sent no links.
+    func hasUsableListLink(song: Song, targetQuality: AudioQuality) -> Bool {
+        resolveCloudFront(song: song, targetQuality: targetQuality) != nil
     }
 
     /// `isPresignedUrlValid` (s3_service.dart:202-213): parses CloudFront's

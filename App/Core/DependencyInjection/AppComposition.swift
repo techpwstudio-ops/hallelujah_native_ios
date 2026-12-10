@@ -378,6 +378,13 @@ enum AppComposition {
             tokenProvider: session
         )
         container.register(AudioEngine.self) { audioEngine }
+        // Play-time links: asked only when a song's list carries no usable
+        // link (the server stops sending them per platform and build, from
+        // Developer → Security). Its own client so a slow answer never holds
+        // another request; the store gives up after 2.5 s and the proxy plays.
+        audioEngine.playLinks = PlayLinkStore(
+            fetch: PlayLinkStore.remoteFetch(client: HTTPClient(configuration: configuration, authProvider: session))
+        )
         // Podcast player (Phase 1/2) — captured shared instances. The detail cache
         // is one in-memory copy per song, shared by the player and the song menu
         // (I2). The store is shared so the player and the transcript screen read one timeline.
