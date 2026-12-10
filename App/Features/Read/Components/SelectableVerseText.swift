@@ -14,7 +14,10 @@ struct SelectableVerseText: UIViewRepresentable {
         /// Whether any of the selected words is already highlighted
         /// (`VerseHighLight.isHighlighted`) — flips "Highlight" to "Remove".
         var isHighlighted: ([Int]) -> Bool
-        var onAskEmet: ([Int]) -> Void
+        /// `nil` leaves "Ask Emet" out of the menu — the reader passes `nil`
+        /// while the device is offline, since every Emet answer is generated
+        /// on the server.
+        var onAskEmet: (([Int]) -> Void)?
         var onHighlight: ([Int]) -> Void
         var onRemoveHighlight: ([Int]) -> Void
         var onShare: () -> Void
@@ -135,8 +138,11 @@ struct SelectableVerseText: UIViewRepresentable {
                 }
             }
 
-            var children: [UIMenuElement] = [
-                item(String(localized: "Ask Emet")) { actions.onAskEmet(indices) },
+            var children: [UIMenuElement] = []
+            if let onAskEmet = actions.onAskEmet {
+                children.append(item(String(localized: "Ask Emet")) { onAskEmet(indices) })
+            }
+            children += [
                 item(highlighted ? String(localized: "Remove") : String(localized: "Highlight")) {
                     if highlighted { actions.onRemoveHighlight(indices) } else { actions.onHighlight(indices) }
                 },

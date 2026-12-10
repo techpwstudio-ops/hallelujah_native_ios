@@ -25,7 +25,8 @@ struct VerseRowView: View {
     let onOpenNote: () -> Void
     let onShare: () -> Void
     /// The selected text, widened to whole words; empty for no selection.
-    let onAskEmet: (String) -> Void
+    /// `nil` hides "Ask Emet" from the selection menu (offline).
+    let onAskEmet: ((String) -> Void)?
 
     private static let fontSize: CGFloat = 18
 
@@ -39,7 +40,9 @@ struct VerseRowView: View {
                 fontSize: Self.fontSize,
                 actions: .init(
                     isHighlighted: { highlight?.isHighlighted(anyOf: $0) == true },
-                    onAskEmet: { onAskEmet(VerseWords.selectedText(in: displayText, indices: $0)) },
+                    onAskEmet: onAskEmet.map { ask in
+                        { (indices: [Int]) in ask(VerseWords.selectedText(in: displayText, indices: indices)) }
+                    },
                     onHighlight: onRequestHighlight,
                     onRemoveHighlight: onRemoveHighlight,
                     onShare: onShare,
