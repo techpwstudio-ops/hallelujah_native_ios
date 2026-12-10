@@ -35,6 +35,14 @@ final class DownloadCatalogStore: @unchecked Sendable {
         )
         let directory = support.appendingPathComponent("Downloads", isDirectory: true)
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Downloads are encrypted with a key that never leaves this phone
+        // (`OfflineMediaKeyStore`), so a backup copy could never play on
+        // another one: keep them (and the catalog that lists them) out of
+        // iCloud backups instead of filling the user's backup with them.
+        var excluded = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
         downloadsDirectory = directory
         catalogURL = directory.appendingPathComponent("catalog.json")
     }

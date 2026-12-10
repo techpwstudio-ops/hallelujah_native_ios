@@ -413,6 +413,10 @@ enum AppComposition {
         audioEngine.localFileURLProvider = { [downloadEngine] songID in
             downloadEngine.localFileURL(for: songID)
         }
+        // Encrypted downloads: a file the player has loaded is encrypted later.
+        downloadEngine.isSongInUse = { [weak audioEngine] songID in
+            audioEngine?.hasLoaded(songID: songID) ?? false
+        }
         // T33 — a captured shared instance, same reasoning as `audioEngine`:
         // it's the one source of truth for the queue/source/shuffle/repeat
         // model, and every future reader (mini player, full player, queue

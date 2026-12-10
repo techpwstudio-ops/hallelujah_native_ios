@@ -28,6 +28,14 @@ struct RemoteSettings: Sendable, Equatable {
     /// Version of the server's CDN answer (`settings.cdn.version`); 0 = none.
     /// An `app.cdn.changed` push with a version at or below this is ignored.
     var cdnVersion: Int = 0
+    /// Encrypt a download as soon as it finishes (`OfflineMediaVault`).
+    /// Remote switch from the admin panel (`offlineEncryptDownloads`), so a
+    /// bad build can be paused without a release. Playback of files already
+    /// encrypted never depends on it.
+    var offlineEncryptDownloads: Bool = true
+    /// Encrypt downloads saved before encryption existed, in the background
+    /// (`offlineEncryptMigrate`). Same remote switch idea.
+    var offlineEncryptMigrate: Bool = true
 
     /// `configuration.cdnHost` is already the same per-environment
     /// CloudFront host Dart's own fallback ternary resolves to (see the
@@ -56,6 +64,8 @@ extension RemoteSettings {
         var result = RemoteSettings.defaults(configuration: configuration)
         result.adsEnabled = parseBool(settings["adsEnabled"]) ?? true
         result.showSubscription = parseBool(settings["showSubscription"]) ?? false
+        result.offlineEncryptDownloads = parseBool(settings["offlineEncryptDownloads"]) ?? true
+        result.offlineEncryptMigrate = parseBool(settings["offlineEncryptMigrate"]) ?? true
         if let cdn = settings["cdn"] as? [String: Any], let url = activeCDNURL(cdn) {
             // The admin can switch media between CloudFront and Bunny CDN
             // (backend docs/features/cdn-switching.md). The server sends both

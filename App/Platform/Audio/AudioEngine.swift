@@ -136,6 +136,13 @@ final class AudioEngine {
     var localFileURLProvider: ((_ songID: String) -> URL?)?
 
     private var itemSongIDs: [ObjectIdentifier: String] = [:]
+
+    /// Whether `songID` is loaded in the player: the current song, or an item
+    /// already queued behind it. `DownloadEngine` never encrypts such a file
+    /// while the player may still be reading it as a plain file.
+    func hasLoaded(songID: String) -> Bool {
+        currentSong?.id == songID || itemSongIDs.values.contains(songID)
+    }
     private var retriedViaProxy: Set<String> = []
 
     /// The same-song item `reloadSourcesAtCurrentPosition` swapped in —
@@ -867,9 +874,17 @@ final class AudioEngine {
         // stays remote-only, same as before. No fallback-to-remote if the
         // local file itself fails to play — Dart has none either, it only
         // ever checks `file.exists()` before committing to the local path.
+        //
+        // A download may be encrypted (`OfflineMediaVault`): it then plays
+        // through `EncryptedMediaLoader`, an older plain one as a plain file.
+        // One this install cannot decrypt (another phone's file, a locked
+        // Keychain) is streamed instead, as if it was never downloaded.
         if !forceProxy, let localURL = localFileURLProvider?(song.id) {
-            let asset = AVURLAsset(url: localURL)
-            return AVPlayerItem(asset: asset)
+            await OfflineMediaVault.shared.settled(localURL)
+            if let asset = OfflineMediaVault.shared.playableAsset(for: localURL) {
+                return AVPlayerItem(asset: asset)
+            }
+            logger.warning("download of song \(song.id) cannot be decrypted here; streaming it")
         }
 
         let quality = await qualitySelector.targetQuality()
@@ -950,7 +965,8 @@ final class AudioEngine {
             queue: nil
         ) { @Sendable notification in
             guard let item = notification.object as? AVPlayerItem,
-                  (item.asset as? AVURLAsset)?.url.isFileURL == false,
+                  let assetURL = (item.asset as? AVURLAsset)?.url,
+                  !assetURL.isFileURL, !EncryptedMediaLoader.isEncryptedAsset(assetURL),
                   let bitrate = item.accessLog()?.events.last?.observedBitrate
             else { return }
             NetworkQualityMonitor.shared.recordObservedBitrate(bitrate)

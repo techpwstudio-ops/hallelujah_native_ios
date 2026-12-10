@@ -92,6 +92,14 @@ final class DownloadEngine {
     /// purpose: they are not part of the audio download's state machine and never change it.
     private var activeVideoTasks: [String: URLSessionDownloadTask] = [:]
 
+    /// Whether the player has this song loaded (playing, paused or queued
+    /// up next). Such a file is never encrypted under the player's feet:
+    /// it is done later. Set by the composition root.
+    var isSongInUse: ((_ songID: String) -> Bool)?
+    /// Songs being encrypted right now (`OfflineMediaVault`).
+    private var encrypting: Set<String> = []
+    private let vault = OfflineMediaVault.shared
+
     private static let maxConcurrentDownloads = 3
     private static let backgroundSessionIdentifierSuffix = ".downloads"
     /// How often a bare progress tick (`didWriteData`) is allowed to hit
@@ -137,6 +145,13 @@ final class DownloadEngine {
         // delegate queue later (see `DownloadSessionDelegate`'s own note).
         delegate.engine = self
         failCompletedDownloadsWithoutAudio()
+        vault.removeLeftovers(in: catalogStore.downloadsDirectory)
+
+        Task { [weak self] in
+            // Let launch finish first: the migration is not urgent.
+            try? await Task.sleep(for: .seconds(20))
+            await self?.encryptOlderDownloads()
+        }
 
         Task { [weak self] in
             await self?.reconcileWithExistingTasks()
@@ -506,7 +521,69 @@ final class DownloadEngine {
         notifyServerOfCompletedDownload(songID: songID)
         CarIntegrationNotifier.downloadsChanged()
         await startNextQueuedIfNeeded()
+        if RemoteSettings.current.offlineEncryptDownloads {
+            Task { [weak self] in await self?.encryptDownload(songID: songID) }
+        }
         await downloadVideoIfNeeded(songID: songID, song: completedSong)
+    }
+
+    // MARK: - Encryption (OfflineMediaVault)
+
+    /// Encrypts one completed download in place. Nil when there was nothing
+    /// to do now: not completed, missing, already being encrypted, or loaded
+    /// in the player (that one is done on a later pass).
+    @discardableResult
+    private func encryptDownload(songID: String) async -> OfflineMediaVault.EncryptResult? {
+        guard !encrypting.contains(songID), isSongInUse?(songID) != true,
+              let task = tasks[songID], task.state == .completed, let fileName = task.localFileName
+        else { return nil }
+        let url = catalogStore.downloadsDirectory.appendingPathComponent(fileName)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+
+        encrypting.insert(songID)
+        let result = await vault.encrypt(url)
+        encrypting.remove(songID)
+
+        // Deleted (or replaced) while it was being encrypted: the rename put
+        // a file back that nothing points to any more.
+        if result == .encrypted, tasks[songID]?.state != .completed || tasks[songID]?.localFileName != fileName {
+            try? FileManager.default.removeItem(at: url)
+        }
+        if result == .failed {
+            logger.warning("could not encrypt the download of song \(songID); it stays playable as it is")
+        }
+        return result
+    }
+
+    /// Downloads saved before encryption existed keep playing as plain
+    /// files; this encrypts them in the background, one at a time. A song
+    /// loaded in the player is skipped and tried again on a later pass.
+    /// Stops at once if the admin switch turns off, or if the Keychain
+    /// cannot be read (the phone has not been unlocked since boot): the
+    /// next launch picks it up.
+    private func encryptOlderDownloads() async {
+        for pass in 0..<3 {
+            var skipped = false
+            let songIDs = tasks.values.filter { $0.state == .completed }.map(\.songID).sorted()
+            for songID in songIDs {
+                guard RemoteSettings.current.offlineEncryptMigrate else { return }
+                if isSongInUse?(songID) == true {
+                    skipped = true
+                    continue
+                }
+                switch await encryptDownload(songID: songID) {
+                case .noKey:
+                    return
+                case .encrypted:
+                    // Leave the disk and CPU to whatever the user is doing.
+                    try? await Task.sleep(for: .milliseconds(250))
+                default:
+                    break
+                }
+            }
+            guard skipped, pass < 2 else { return }
+            try? await Task.sleep(for: .seconds(180))
+        }
     }
 
     // MARK: - Silent video
