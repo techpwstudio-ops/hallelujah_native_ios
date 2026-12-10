@@ -77,7 +77,10 @@ final class AIMessageSpeaker: NSObject {
         fullText = text
         charTotal = (text as NSString).length
         charOffset = 0
-        voice = Self.voice(forISO: language)
+        // The language the reply is mostly written in, not the server's
+        // `language`: that flags a reply as Telugu on a single Telugu word, and
+        // a Telugu voice reading an English answer is worse than none.
+        voice = Self.voice(forISO: ReadAloudSupport.dominantLanguage(of: text) ?? language)
         status = .loading
         speak(from: 0)
     }
@@ -218,7 +221,7 @@ final class AIMessageSpeaker: NSObject {
 
     // MARK: - Helpers
 
-    private static let localeByISO: [String: String] = [
+    fileprivate static let localeByISO: [String: String] = [
         "en": "en-IN", "hi": "hi-IN", "te": "te-IN", "ta": "ta-IN", "kn": "kn-IN",
         "ml": "ml-IN", "bn": "bn-IN", "gu": "gu-IN", "mr": "mr-IN", "pa": "pa-IN",
         "or": "or-IN", "as": "as-IN", "ur": "ur-IN", "ar": "ar-SA", "zh": "zh-CN",
@@ -266,4 +269,76 @@ extension AIMessageSpeaker: AVSpeechSynthesizerDelegate {
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {}
+}
+
+// MARK: - Can this reply be read aloud on this device?
+
+/// Decides whether the speaker button is offered for a reply.
+///
+/// Read-aloud is the device's own voice (`AVSpeechSynthesizer`), not a server
+/// voice. When the handset has no voice for the reply's language — Telugu,
+/// Tamil, Kannada and Malayalam usually aren't installed, the simulator has
+/// almost none — the speaker falls back to the English voice, which can't read
+/// that script and says nothing useful. So a reply mostly in such a script
+/// hides the button; one the device can voice (e.g. Hindi where a Hindi voice
+/// is installed) keeps it.
+///
+/// "Mostly" is measured over the whole reply, so an English answer quoting a
+/// Hebrew or Greek word, or one stray Indic term, still reads aloud.
+@MainActor
+enum ReadAloudSupport {
+    /// Same scripts the backend's `detectLanguage` knows (`language.util.js`).
+    private static let scripts: [(ClosedRange<UInt32>, String)] = [
+        (0x0C00...0x0C7F, "te"), (0x0B80...0x0BFF, "ta"), (0x0C80...0x0CFF, "kn"),
+        (0x0D00...0x0D7F, "ml"), (0x0900...0x097F, "hi"), (0x0980...0x09FF, "bn"),
+        (0x0A00...0x0A7F, "pa"), (0x0A80...0x0AFF, "gu"), (0x0B00...0x0B7F, "or"),
+        (0x0600...0x06FF, "ar"), (0x4E00...0x9FFF, "zh"),
+    ]
+
+    /// Share of the reply's letters a non-Latin script needs before the reply
+    /// counts as written in it.
+    private static let dominantShare = 0.3
+
+    /// ISO 639-1 code of the script most of `text` is written in: "en" for
+    /// Latin, nil when there are no letters to judge by.
+    static func dominantLanguage(of text: String) -> String? {
+        var latin = 0
+        var counts: [String: Int] = [:]
+        for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if let match = scripts.first(where: { $0.0.contains(value) }) {
+                // Combining vowel signs sit in the same block; count them too.
+                counts[match.1, default: 0] += 1
+            } else if value < 0x0250, scalar.properties.isAlphabetic {
+                latin += 1
+            }
+        }
+        let total = latin + counts.values.reduce(0, +)
+        guard total > 0 else { return nil }
+        if let top = counts.max(by: { $0.value < $1.value }),
+           Double(top.value) / Double(total) >= dominantShare {
+            return top.key
+        }
+        return "en"
+    }
+
+    private static var voiceCache: [String: Bool] = [:]
+
+    /// Whether this device can read `text` aloud in its own language.
+    static func canReadAloud(_ text: String?) -> Bool {
+        guard let text, !text.isEmpty else { return true }
+        guard let code = dominantLanguage(of: text), code != "en" else { return true }
+        return hasVoice(for: code)
+    }
+
+    private static func hasVoice(for code: String) -> Bool {
+        if let cached = voiceCache[code] { return cached }
+        let tag = (AIMessageSpeaker.localeByISO[code] ?? code).lowercased()
+        let available = AVSpeechSynthesisVoice.speechVoices().contains { voice in
+            let language = voice.language.lowercased()
+            return language == tag || language.split(separator: "-").first.map(String.init) == code
+        }
+        voiceCache[code] = available
+        return available
+    }
 }

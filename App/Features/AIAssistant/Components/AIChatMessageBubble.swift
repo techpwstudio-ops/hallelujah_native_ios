@@ -220,6 +220,7 @@ private struct AIActionRow: View {
         let hasContent = !(message.content ?? "").isEmpty
         let isActive = speaker.isActive(for: message.id)
         let isLoading = isActive && speaker.status == .loading
+        let canReadAloud = isActive || ReadAloudSupport.canReadAloud(message.content)
 
         HStack(spacing: Dimens.spacing16) {
             Button {
@@ -234,7 +235,11 @@ private struct AIActionRow: View {
             .buttonStyle(.plain)
             .disabled(!hasContent)
 
-            if isLoading {
+            if !canReadAloud {
+                // No voice on this device for the reply's language — see
+                // `ReadAloudSupport`.
+                EmptyView()
+            } else if isLoading {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .tint(AIColors.white54)
