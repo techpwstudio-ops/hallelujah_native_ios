@@ -1,18 +1,22 @@
-import FirebaseCore
+import DeviceCheck
 import FirebaseAppCheck
+import FirebaseCore
 
-/// Matches `main.dart`'s `FirebaseAppCheck.instance.activate(providerApple:)`
-/// exactly: `AppleDeviceCheckProvider` (`DeviceCheckProvider` in the iOS SDK)
-/// for release, `AppleDebugProvider` (`AppCheckDebugProvider`) for debug —
-/// deliberately not the newer `AppAttestProvider`, per Q5's resolution
-/// (progress.md Open questions): the native port carries over Dart's actual
-/// choice rather than upgrading to a provider Dart never opted into.
+/// Release builds attest with App Attest (Apple's stronger check; the
+/// entitlement is in Hallelujah.entitlements), and with DeviceCheck on devices
+/// that can't do App Attest. Same choice as the Flutter app's
+/// `AppleAppAttestWithDeviceCheckFallbackProvider` (`main.dart`). Needs the
+/// App Attest provider registered for the iOS app in the Firebase console,
+/// next to DeviceCheck. Debug builds use the debug provider.
 final class HallelujahAppCheckProviderFactory: NSObject, AppCheckProviderFactory {
     func createProvider(with app: FirebaseApp) -> (any AppCheckProvider)? {
         #if DEBUG
-        AppCheckDebugProvider(app: app)
+        return AppCheckDebugProvider(app: app)
         #else
-        DeviceCheckProvider(app: app)
+        if DCAppAttestService.shared.isSupported, let appAttest = AppAttestProvider(app: app) {
+            return appAttest
+        }
+        return DeviceCheckProvider(app: app)
         #endif
     }
 }

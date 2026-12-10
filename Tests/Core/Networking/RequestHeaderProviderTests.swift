@@ -140,6 +140,41 @@ struct RequestHeaderProviderTests {
         #expect(source.fetches == 2)
     }
 
+    private static func jwt(exp: Date) -> String {
+        func part(_ object: [String: Any]) -> String {
+            let data = try! JSONSerialization.data(withJSONObject: object)
+            return data.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+        return "\(part(["alg": "RS256"])).\(part(["exp": Int(exp.timeIntervalSince1970)])).sig"
+    }
+
+    @Test func expiryComesFromTheTokenLessThirtySeconds() {
+        let exp = Date(timeIntervalSince1970: 2_000_000)
+        #expect(AppCheckTokenCache.expiry(of: Self.jwt(exp: exp)) == exp.addingTimeInterval(-30))
+        #expect(AppCheckTokenCache.expiry(of: "tok") == nil)
+    }
+
+    @Test func aShortLivedTokenIsRefreshedFiveMinutesEarly() {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let refresh = AppCheckTokenCache.refreshAt(cachedAt: start, expiresAt: start.addingTimeInterval(30 * 60))
+        #expect(refresh == start.addingTimeInterval(25 * 60))
+        let long = AppCheckTokenCache.refreshAt(cachedAt: start, expiresAt: start.addingTimeInterval(7 * 86_400))
+        #expect(long == start.addingTimeInterval(45 * 60))
+    }
+
+    @Test func anExpiredTokenIsNeverSent() async {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let token = Self.jwt(exp: start.addingTimeInterval(10 * 60))
+        let source = CountingAppCheckSource([token, nil])
+        let cache = AppCheckTokenCache(source: source)
+        #expect(await cache.currentToken(now: start) == token)
+        // Past its expiry, and the refetch fails: nothing rather than the dead token.
+        #expect(await cache.currentToken(now: start.addingTimeInterval(11 * 60)) == nil)
+    }
+
     @Test func resetForcesAFreshFetch() async {
         let source = CountingAppCheckSource(["a", "b"])
         let cache = AppCheckTokenCache(source: source)

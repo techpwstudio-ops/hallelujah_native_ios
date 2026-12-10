@@ -7,9 +7,9 @@ protocol AppCheckTokenSource: Sendable {
     func currentToken() async -> String?
 }
 
-/// `DioApi._getAppCheckToken` (`lib/services/DioService.dart`): Firebase
-/// tokens live about an hour, so one is reused for 45 minutes and then
-/// re-fetched. A failed fetch keeps serving the previous token and an empty
+/// `DioApi._getAppCheckToken` (`lib/services/DioService.dart`): a token is
+/// reused until 5 minutes before its own `exp` (at most 45 minutes) and then
+/// re-fetched; an expired one is never sent. A failed fetch keeps serving the previous token and an empty
 /// string is sent when there has never been one.
 ///
 /// The fetch is never allowed to hold a request up for long. It used to be
@@ -35,6 +35,10 @@ final class AppCheckTokenCache: @unchecked Sendable {
     private var source: (any AppCheckTokenSource)?
     private var token: String?
     private var cachedAt: Date?
+    /// The token's own `exp` less 30 s, when it can be read. Past it the
+    /// token is never sent: the server reads an expired token as a definite
+    /// failure, a missing one only as undecided.
+    private var expiresAt: Date?
     private var failedAt: Date?
     private var inFlight: Task<String?, Never>?
 
@@ -49,11 +53,35 @@ final class AppCheckTokenCache: @unchecked Sendable {
     }
 
     func currentToken(now: Date = Date(), maxWait: Duration = AppCheckTokenCache.maxWait) async -> String? {
-        guard let fetch = fetchIfNeeded(now: now) else { return storedToken() }
+        guard let fetch = fetchIfNeeded(now: now) else { return storedToken(now: now) }
         if let value = await AsyncDeadline.value(of: fetch, within: maxWait) {
-            return value ?? storedToken()
+            return value ?? storedToken(now: now)
         }
-        return storedToken()
+        return storedToken(now: now)
+    }
+
+    /// When a token expires, from its `exp` claim, less 30 s. nil when the
+    /// token can't be read (then the fixed `timeToLive` applies). The console
+    /// lets the token lifetime be anything from 30 minutes to 7 days, so a
+    /// fixed TTL alone can send expired tokens.
+    static func expiry(of token: String) -> Date? {
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3 else { return nil }
+        var base64 = parts[1].replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        while base64.count % 4 != 0 { base64 += "=" }
+        guard let data = Data(base64Encoded: base64),
+              let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let exp = payload["exp"] as? NSNumber
+        else { return nil }
+        return Date(timeIntervalSince1970: exp.doubleValue - 30)
+    }
+
+    /// When to fetch again: 5 minutes before expiry, never later than
+    /// `timeToLive` after it was fetched.
+    static func refreshAt(cachedAt: Date, expiresAt: Date?) -> Date {
+        let byTTL = cachedAt.addingTimeInterval(timeToLive)
+        guard let expiresAt else { return byTTL }
+        return min(byTTL, expiresAt.addingTimeInterval(-5 * 60))
     }
 
     /// `DioApi.logout()` — the next request fetches a fresh token.
@@ -62,6 +90,7 @@ final class AppCheckTokenCache: @unchecked Sendable {
         defer { lock.unlock() }
         token = nil
         cachedAt = nil
+        expiresAt = nil
         failedAt = nil
     }
 
@@ -71,7 +100,7 @@ final class AppCheckTokenCache: @unchecked Sendable {
     private func fetchIfNeeded(now: Date) -> Task<String?, Never>? {
         lock.lock()
         defer { lock.unlock() }
-        if token != nil, let cachedAt, now < cachedAt.addingTimeInterval(Self.timeToLive) {
+        if token != nil, let cachedAt, now < Self.refreshAt(cachedAt: cachedAt, expiresAt: expiresAt) {
             return nil
         }
         guard let source else { return nil }
@@ -94,16 +123,23 @@ final class AppCheckTokenCache: @unchecked Sendable {
         if let fetched, !fetched.isEmpty {
             token = fetched
             cachedAt = now
+            expiresAt = Self.expiry(of: fetched)
             failedAt = nil
         } else {
             failedAt = now
         }
-        return token
+        return usableToken(now: now)
     }
 
-    private func storedToken() -> String? {
+    private func storedToken(now: Date) -> String? {
         lock.lock()
         defer { lock.unlock() }
+        return usableToken(now: now)
+    }
+
+    /// Call with `lock` held.
+    private func usableToken(now: Date) -> String? {
+        if let expiresAt, now >= expiresAt { return nil }
         return token
     }
 }
