@@ -1,9 +1,14 @@
 name: CI
 
+# `somesh` is where fixes land and `prod`/`qa` are what Xcode Cloud archives
+# for the App Store and staging; CI ran on none of them, so shipped code was
+# never compiled or tested here (scan finding K1, 2026-12). Note: macOS
+# runner minutes count 10x on a private repo's GitHub plan.
 on:
   push:
-    branches: [main]
+    branches: [main, somesh, prod, qa]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   lint-and-test:

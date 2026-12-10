@@ -52,7 +52,8 @@ final class HTTPClient: Sendable {
         }
     }
 
-    /// On a 401, triggers exactly one (single-flight) refresh via
+    /// On a 401 (or a 403 the server marks `auth_token_expired`, see
+    /// `isExpiredTokenRefusal`), triggers exactly one (single-flight) refresh via
     /// `authProvider` and replays this request once with the new token —
     /// it does not loop further if the replay is also a 401.
     ///
@@ -71,7 +72,7 @@ final class HTTPClient: Sendable {
         let request = try await makeRequest(for: endpoint, body: body)
         var response = try await send(request, endpoint: endpoint, attempt: 0, silent: isSilent)
 
-        if response.statusCode == 401, let authProvider {
+        if response.statusCode == 401 || Self.isExpiredTokenRefusal(response), let authProvider {
             var refreshed = false
             do {
                 try await authProvider.refreshIfNeeded()
@@ -88,6 +89,20 @@ final class HTTPClient: Sendable {
 
         UserChangeClock.record(method: endpoint.method, path: endpoint.path, statusCode: response.statusCode)
         return finalised(response, silent: isSilent)
+    }
+
+    /// The server answers an expired access token with 403, not 401, and
+    /// (from the 2026-12 backend on) names it `code: "auth_token_expired"`.
+    /// Without this the refresh-and-replay above never ran for it, so a
+    /// phone whose clock is behind kept sending a dead token on every call.
+    /// Only that exact code triggers it: a 403 for a missing permission, a
+    /// revoked token or an older server stays a plain 403, as before.
+    static func isExpiredTokenRefusal(_ response: HTTPResponse) -> Bool {
+        guard response.statusCode == 403,
+              let object = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any] else {
+            return false
+        }
+        return object["code"] as? String == "auth_token_expired"
     }
 
     private func finalised(_ response: HTTPResponse, silent: Bool) -> HTTPResponse {
