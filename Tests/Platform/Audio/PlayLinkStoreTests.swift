@@ -102,3 +102,44 @@ struct PlayLinkStoreTests {
         #expect(Endpoint.playLinks(ids: ["a1", "b2"]).path == "/play-links?ids=a1,b2")
     }
 }
+
+/// A paused queue whose signed links lapsed is refreshed before it plays.
+@MainActor
+struct LinkExpiryTests {
+    @Test func aLapsedLinkIsSeenAsExpired() {
+        let now = Date()
+        let lapsed = URL(string: "https://cdn.example.com/a/low.m4a?Expires=\(Int(now.timeIntervalSince1970) - 10)&Signature=x")!
+        let fresh = URL(string: "https://cdn.example.com/a/low.m4a?Expires=\(Int(now.timeIntervalSince1970) + 3600)&Signature=x")!
+        let soon = URL(string: "https://cdn.example.com/a/low.m4a?Expires=\(Int(now.timeIntervalSince1970) + 30)&Signature=x")!
+        #expect(AudioEngine.linkHasExpired(lapsed, now: now))
+        #expect(!AudioEngine.linkHasExpired(fresh, now: now))
+        #expect(AudioEngine.linkHasExpired(soon, now: now)) // inside the 60 s margin
+    }
+
+    @Test func proxyAndLocalFilesNeverExpire() {
+        #expect(!AudioEngine.linkHasExpired(URL(string: "https://api.example.com/api/proxy?path=a%2Flow.m4a")!))
+        #expect(!AudioEngine.linkHasExpired(URL(fileURLWithPath: "/tmp/a.m4a")))
+        #expect(!AudioEngine.linkHasExpired(URL(string: "hljenc://song/a")!))
+    }
+}
+
+/// `drop` makes the next ask for that song go to the server again.
+struct PlayLinkDropTests {
+    private actor Count { var n = 0; func add() { n += 1 } }
+
+    @Test func droppingALinkAsksAgain() async {
+        let count = Count()
+        let store = PlayLinkStore { ids in
+            await count.add()
+            let url = URL(string: "https://cdn.example.com/a/low.m4a?Expires=\(Int(Date().timeIntervalSince1970) + 3600)")!
+            return Dictionary(uniqueKeysWithValues: ids.map {
+                ($0, PlayLinkStore.Entry(urls: SongAudioURLs(original: nil, low: url, standard: nil, high: nil), validUntil: Date().addingTimeInterval(600)))
+            })
+        }
+        _ = await store.links(for: "a")
+        _ = await store.links(for: "a")
+        await store.drop("a")
+        _ = await store.links(for: "a")
+        #expect(await count.n == 2)
+    }
+}

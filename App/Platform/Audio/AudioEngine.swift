@@ -176,6 +176,9 @@ final class AudioEngine {
         currentSong?.id == songID || itemSongIDs.values.contains(songID)
     }
     private var retriedViaProxy: Set<String> = []
+    /// Songs whose signed CDN link was refused and already retried once with
+    /// a fresh link; the next failure goes to the proxy as before.
+    private var retriedWithFreshLink: Set<String> = []
 
     /// The same-song item `reloadSourcesAtCurrentPosition` swapped in —
     /// `topUpWindow` must not read that swap as an advance (no
@@ -279,6 +282,7 @@ final class AudioEngine {
         logicalQueue = queue
         logicalIndex = index
         retriedViaProxy.removeAll()
+        retriedWithFreshLink.removeAll()
         unresolvableSongIDs.removeAll()
         await loadCurrentAndAheadItems(startPosition: startPosition)
         if cancelledStartGeneration == generation {
@@ -468,7 +472,55 @@ final class AudioEngine {
             Task { await rebuildCurrentItem(resume: true) }
             return
         }
+        // Paused long enough for a signed link to lapse (a queue left for
+        // hours): fetch fresh links before playing, so the resume doesn't
+        // fail first and fall back to the proxy.
+        if residentItemsHaveExpiredLinks {
+            logger.info("resuming after the signed links lapsed; refreshing them first")
+            Task { await refreshExpiredLinks(resume: true) }
+            return
+        }
         activateSessionAndPlay()
+    }
+
+    /// The signed CDN link an item streams from has lapsed, or will within
+    /// `margin`. Downloads, the encrypted loader and the proxy carry no
+    /// `Expires` and never count.
+    static func hasExpiredLink(_ item: AVPlayerItem, margin: TimeInterval = 60, now: Date = Date()) -> Bool {
+        guard let url = (item.asset as? AVURLAsset)?.url else { return false }
+        return linkHasExpired(url, margin: margin, now: now)
+    }
+
+    static func linkHasExpired(_ url: URL, margin: TimeInterval = 60, now: Date = Date()) -> Bool {
+        guard !url.isFileURL,
+              let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                  .queryItems?.first(where: { $0.name == "Expires" })?.value,
+              let expires = TimeInterval(raw)
+        else { return false }
+        return expires <= now.timeIntervalSince1970 + margin
+    }
+
+    private var residentItemsHaveExpiredLinks: Bool {
+        player.items().contains { Self.hasExpiredLink($0) }
+    }
+
+    /// Rebuilds the current item (at its position) and the ahead window when
+    /// any of them streams from a lapsed link. `resume` plays afterwards.
+    private func refreshExpiredLinks(resume: Bool) async {
+        let items = player.items()
+        guard let current = items.first else {
+            if resume { activateSessionAndPlay() }
+            return
+        }
+        if Self.hasExpiredLink(current) {
+            await rebuildCurrentItem(resume: resume)
+            return // rebuildCurrentItem refills the ahead window too
+        }
+        if items.dropFirst().contains(where: { Self.hasExpiredLink($0) }) {
+            removeAheadItems()
+            await fillAheadWindow()
+        }
+        if resume { activateSessionAndPlay() }
     }
 
     private var needsRebuildToPlay: Bool {
@@ -488,6 +540,7 @@ final class AudioEngine {
               logicalQueue[logicalIndex].id == song.id
         else { return }
         retriedViaProxy.remove(song.id)
+        retriedWithFreshLink.remove(song.id)
         // Nothing left in the player (the queue ran out on this song):
         // play it again from the top rather than seek to its very end.
         if player.currentItem == nil { currentPosition = 0 }
@@ -585,6 +638,13 @@ final class AudioEngine {
         pendingSeek = (time, Date().addingTimeInterval(1.5))
         seekGeneration &+= 1
         onSeek?(from, time)
+        // A seek past what is buffered needs a new request; on a lapsed link
+        // that would be refused, so the item is rebuilt from a fresh link at
+        // the new position instead.
+        if let item = player.currentItem, Self.hasExpiredLink(item), !isCued {
+            let wasPlaying = intendsToPlay
+            Task { await rebuildCurrentItem(resume: wasPlaying) }
+        }
     }
 
     /// `savePlaybackState` (`audio_service.dart:1670-1680`): called on app
@@ -1039,7 +1099,7 @@ final class AudioEngine {
 
     // MARK: - Source resolution
 
-    private func makePlayerItem(for song: Song, forceProxy: Bool = false) async -> AVPlayerItem? {
+    private func makePlayerItem(for song: Song, forceProxy: Bool = false, freshLink: Bool = false) async -> AVPlayerItem? {
         // T47 — `getAudioSource`'s own priority order (`audio_service.dart:770-800`):
         // "1. Local downloaded file — no network at all," checked strictly
         // before any of `sourceResolver`'s own tiers. `forceProxy` (the
@@ -1065,9 +1125,9 @@ final class AudioEngine {
         let resolved: AudioSourceResolver.ResolvedSource?
         if forceProxy {
             resolved = sourceResolver.resolveViaProxy(song: song, targetQuality: quality)
-        } else if let fromList = sourceResolver.resolvePresigned(urls: song.audioUrls, duration: song.duration, targetQuality: quality) {
+        } else if !freshLink, let fromList = sourceResolver.resolvePresigned(urls: song.audioUrls, duration: song.duration, targetQuality: quality) {
             resolved = fromList
-        } else if let fromPlayLink = await playLinkSource(for: song, quality: quality) {
+        } else if let fromPlayLink = await playLinkSource(for: song, quality: quality, fresh: freshLink) {
             resolved = fromPlayLink
         } else {
             // No list link and no play-time link in time: the file proxy,
@@ -1095,8 +1155,9 @@ final class AudioEngine {
 
     /// A signed link handed out at play time, or nil (no store, the server
     /// refused, or no answer within the store's wait limit).
-    private func playLinkSource(for song: Song, quality: AudioQuality) async -> AudioSourceResolver.ResolvedSource? {
+    private func playLinkSource(for song: Song, quality: AudioQuality, fresh: Bool = false) async -> AudioSourceResolver.ResolvedSource? {
         guard let playLinks, song.audioFile?.isEmpty == false else { return nil }
+        if fresh { await playLinks.drop(song.id) }
         let upcoming = upcomingSongIDsNeedingLinks(after: song.id, quality: quality)
         guard let urls = await playLinks.links(for: song.id, upcoming: upcoming) else { return nil }
         return sourceResolver.resolvePresigned(urls: urls, duration: song.duration, targetQuality: quality)
@@ -1231,6 +1292,28 @@ final class AudioEngine {
               let songID = itemSongIDs[identifier],
               let song = logicalQueue.first(where: { $0.id == songID })
         else { return }
+
+        // A signed CDN link refused (lapsed after a long pause, or signed by
+        // a CDN key since rotated): one retry with a FRESH play-time link,
+        // still straight from the CDN, before the proxy fallback below.
+        if let url = (currentItem.asset as? AVURLAsset)?.url,
+           URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.contains(where: { $0.name == "Expires" }) == true,
+           playLinks != nil,
+           !retriedWithFreshLink.contains(song.id) {
+            retriedWithFreshLink.insert(song.id)
+            logger.warning("signed link refused for song \(song.id) at \(Int(currentPosition))s: \(Self.failureSummary(currentItem)); retrying with a fresh link")
+            if let fresh = await makePlayerItem(for: song, freshLink: true),
+               let stillCurrent = player.currentItem, ObjectIdentifier(stillCurrent) == identifier {
+                itemSongIDs[ObjectIdentifier(fresh)] = song.id
+                let wasPlaying = status == .playing || status == .loading
+                let position = currentPosition
+                reloadedItem = fresh
+                player.replaceCurrentItem(with: fresh)
+                if position > 1 { seekSynchronously(to: position) }
+                if wasPlaying { activateSessionAndPlay() }
+                return
+            }
+        }
 
         guard !retriedViaProxy.contains(song.id) else {
             logger.warning("playback failed again after proxy retry for song \(song.id)")

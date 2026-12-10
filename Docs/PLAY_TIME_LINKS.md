@@ -35,3 +35,15 @@ budget in an hour are refused once the budget is on **Enforce**.
 
 Tests: `Tests/Platform/Audio/PlayLinkStoreTests.swift`. Not compiled on
 Linux; build in Xcode before release.
+
+## Queue cases (2026-12-10)
+
+| Case | What happens |
+| --- | --- |
+| Queue paused for hours, then play | `resume()` sees a lapsed `Expires` on the current or an ahead item and rebuilds them from fresh links first (current one at its position), then plays. No failure, no proxy hop. |
+| Seek after the link lapsed | `seek(to:)` rebuilds the current item from a fresh link at the new position. |
+| A signed link refused anyway (CDN key rotated, clock skew) | `handleItemFailure`: one retry with a FRESH play link at the same position, then the proxy retry as before, then "Couldn't play". |
+| Auto-advance in the background / locked | Ahead items are built 2 songs early with links fetched in the same request as the song before; topping up the window fetches over the network like any request while background audio runs. A lapsed ahead item fails on becoming current and takes the fresh-link retry. |
+| Shuffle, repeat, skipping far | `play` / `adoptQueue` rebuild from the new order; each new item asks for itself plus the next 4 (one request), or waits ≤ 2.5 s and uses the proxy. |
+| CarPlay | Same `AudioEngine`, same path. |
+| Offline, then online | Link and proxy both fail; the song shows failed. Tapping play rebuilds it (`needsRebuildToPlay`) and asks for a fresh link. Failed fetches are never cached. |

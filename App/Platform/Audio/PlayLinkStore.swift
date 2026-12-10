@@ -69,6 +69,11 @@ actor PlayLinkStore {
         cache.removeAll()
     }
 
+    /// Forget one song's link (the CDN refused it), so the next ask is fresh.
+    func drop(_ songID: String) {
+        cache[songID] = nil
+    }
+
     // MARK: - Internals
 
     private func held(_ songID: String) -> Entry? {
