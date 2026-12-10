@@ -184,6 +184,10 @@ extension Endpoint {
     /// client-side filter) a single genre's own name/image lookup.
     static let dashboardInit = Endpoint.get("/dashboard/init")
 
+    /// Public `GET /config/cdn` (backend `cdnConfig.routes.js`): the CDN hosts
+    /// and which one is active. Called after an `app.cdn.changed` push.
+    static let cdnConfig = Endpoint.get("/config/cdn")
+
     /// `getSongsByGenre` (`end_points.dart:169`) → `/genre/songs/:genreId`,
     /// mounted under the authenticated router
     /// (`dashboard.routes.js:205`) — not the separate public

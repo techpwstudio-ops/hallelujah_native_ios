@@ -25,6 +25,9 @@ struct RemoteSettings: Sendable, Equatable {
     /// A full URL string (Dart's `cdnUrl`), not a bare host — see
     /// `ArtworkURLResolver`, the one consumer, for why.
     var cdnUrl: String
+    /// Version of the server's CDN answer (`settings.cdn.version`); 0 = none.
+    /// An `app.cdn.changed` push with a version at or below this is ignored.
+    var cdnVersion: Int = 0
 
     /// `configuration.cdnHost` is already the same per-environment
     /// CloudFront host Dart's own fallback ternary resolves to (see the
@@ -53,10 +56,27 @@ extension RemoteSettings {
         var result = RemoteSettings.defaults(configuration: configuration)
         result.adsEnabled = parseBool(settings["adsEnabled"]) ?? true
         result.showSubscription = parseBool(settings["showSubscription"]) ?? false
-        if let cdnUrl = settings["cdnUrl"] as? String, !cdnUrl.isEmpty {
+        if let cdn = settings["cdn"] as? [String: Any], let url = activeCDNURL(cdn) {
+            // The admin can switch media between CloudFront and Bunny CDN
+            // (backend docs/features/cdn-switching.md). The server sends both
+            // hosts and which one is active; the app uses the active one.
+            result.cdnUrl = url
+            result.cdnVersion = (cdn["version"] as? Int) ?? Int("\(cdn["version"] ?? "")") ?? 0
+        } else if let cdnUrl = settings["cdnUrl"] as? String, !cdnUrl.isEmpty {
             result.cdnUrl = cdnUrl
         }
         return result
+    }
+
+    /// `urls[active]`, else `activeUrl`. Nil when neither is a usable string.
+    static func activeCDNURL(_ cdn: [String: Any]) -> String? {
+        if let active = cdn["active"] as? String,
+           let urls = cdn["urls"] as? [String: Any],
+           let url = urls[active] as? String, !url.isEmpty {
+            return url
+        }
+        if let url = cdn["activeUrl"] as? String, !url.isEmpty { return url }
+        return nil
     }
 
     /// `bool.tryParse('$value')`: exactly `true` / `false` (case-sensitive).
@@ -82,6 +102,21 @@ extension RemoteSettings {
         if let data = try? JSONSerialization.data(withJSONObject: settings) {
             store.setData(data, forKey: persistenceKey)
         }
+    }
+
+    /// `SettingsService.applyCdn`: puts `GET /config/cdn`'s answer into the
+    /// persisted settings map (keeping every other key) and re-applies it, so
+    /// artwork switches host at once and the next cold start keeps it.
+    @MainActor
+    static func applyCDN(_ cdn: [String: Any], store: any KeyValueStoring = UserDefaultsKeyValueStore()) {
+        var settings: [String: Any] = [:]
+        if let data = store.data(forKey: persistenceKey),
+           let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            settings = saved
+        }
+        settings["cdn"] = cdn
+        if let url = activeCDNURL(cdn) { settings["cdnUrl"] = url }
+        apply(settings: settings, store: store)
     }
 
     /// `SettingsService.init()` (called from `main()`): restore the last

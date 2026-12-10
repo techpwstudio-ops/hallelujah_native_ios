@@ -73,6 +73,37 @@ struct RemoteSettingsParsingTests {
         #expect(RemoteSettings.resolved(from: ["cdnUrl": ""]).cdnUrl == RemoteSettings.defaults().cdnUrl)
     }
 
+    @Test func cdnObjectPicksTheActiveHostOverLegacyCdnURL() {
+        let settings: [String: Any] = [
+            "cdnUrl": "https://old.example.com",
+            "cdn": [
+                "active": "bunny",
+                "activeUrl": "https://img.b-cdn.net",
+                "urls": ["cloudfront": "https://d1.cloudfront.net", "bunny": "https://img.b-cdn.net"],
+                "version": 3,
+            ] as [String: Any],
+        ]
+        let resolved = RemoteSettings.resolved(from: settings)
+        #expect(resolved.cdnUrl == "https://img.b-cdn.net")
+        #expect(resolved.cdnVersion == 3)
+    }
+
+    @MainActor
+    @Test func applyCDNKeepsOtherSettingsAndSwitchesHost() {
+        let store = InMemoryKeyValueStore()
+        let original = RemoteSettings.current
+        defer { RemoteSettings.current = original }
+
+        RemoteSettings.apply(settings: ["showSubscription": true, "cdnUrl": "https://d1.cloudfront.net"], store: store)
+        RemoteSettings.applyCDN(
+            ["active": "bunny", "urls": ["bunny": "https://img.b-cdn.net"], "version": 2] as [String: Any],
+            store: store
+        )
+        #expect(RemoteSettings.current.cdnUrl == "https://img.b-cdn.net")
+        #expect(RemoteSettings.current.cdnVersion == 2)
+        #expect(RemoteSettings.current.showSubscription)
+    }
+
     @MainActor
     @Test func applyPersistsAndRestoreReadsItBack() {
         let store = InMemoryKeyValueStore()
