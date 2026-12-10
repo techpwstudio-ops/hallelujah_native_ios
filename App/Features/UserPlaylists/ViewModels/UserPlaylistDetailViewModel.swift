@@ -107,9 +107,28 @@ final class UserPlaylistDetailViewModel {
     /// A playlist that has songs but still shows the letter tile is waiting on
     /// its server-built cover. Re-checks on `UserPlaylist.coverPollDelays`
     /// instead of relying on the best-effort `users.playlist.updated` push alone.
+    /// Also while songs were just added / removed and the header still shows
+    /// the cover it had before (`PlaylistCoverWatch`) — a collage being
+    /// rebuilt, which is not a letter tile and so used to go unpolled. That
+    /// case covers `.empty` too: removing the last song swaps the collage for
+    /// the letter tile.
     private var hasCoverPending: Bool {
-        guard case .loaded(let playlist, _) = state else { return false }
-        return DefaultThumbnail.isLetterTile(path: playlist.image)
+        switch state {
+        case .loaded(let playlist, _):
+            return PlaylistCoverWatch.shared.isPending(playlistID: playlist.id, image: playlist.image)
+                || DefaultThumbnail.isLetterTile(path: playlist.image)
+        case .empty(let playlist):
+            return PlaylistCoverWatch.shared.isPending(playlistID: playlist.id, image: playlist.image)
+        case .loading, .failed:
+            return false
+        }
+    }
+
+    /// Songs were added to / removed from this playlist somewhere: re-check
+    /// until the rebuilt cover lands.
+    func coverRebuildExpected(playlistID id: String) {
+        guard id == playlistID else { return }
+        startCoverPollIfNeeded()
     }
 
     private func startCoverPollIfNeeded() {
