@@ -23,7 +23,7 @@ struct PlayerTransportControls: View {
     /// How far an episode's skip buttons move the playhead, in seconds.
     static let skipInterval: TimeInterval = 10
 
-    private var isPlaying: Bool { engine.status == .playing }
+    private var isPlaying: Bool { engine.intendsToPlay }
     private var isLoading: Bool { engine.status == .loading }
     private var isEpisode: Bool { engine.currentSong?.isEpisode ?? false }
 
@@ -132,7 +132,7 @@ struct PlayerTransportControls: View {
 
     private var playPauseButton: some View {
         Button {
-            if isPlaying { engine.pause() } else { engine.resume() }
+            engine.togglePlayPause()
         } label: {
             PlayerPlayPauseDisc(isPlaying: isPlaying, isLoading: isLoading)
         }

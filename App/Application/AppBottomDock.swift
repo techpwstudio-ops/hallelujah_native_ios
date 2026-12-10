@@ -104,7 +104,7 @@ struct MiniPlayerDockView: View {
     private static let textLineHeight: CGFloat = 18 // music_player_bottom_ios26.dart:312 MyMarquee(height: 18, ...)
 
     private var song: Song? { engine.currentSong }
-    private var isPlaying: Bool { engine.status == .playing }
+    private var isPlaying: Bool { engine.intendsToPlay }
 
     private var subtitle: String { song?.artistLine ?? "" }
 
@@ -213,7 +213,7 @@ struct MiniPlayerDockView: View {
 
     private var playPauseButton: some View {
         Button {
-            if isPlaying { engine.pause() } else { engine.resume() }
+            engine.togglePlayPause()
         } label: {
             ZStack {
                 Circle().strokeBorder(Color.white, lineWidth: 1.25)
