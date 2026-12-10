@@ -100,6 +100,10 @@ struct AppShellView: View {
         .onAppear {
             networkStatus.start()
             reviewPrompt.onForeground()
+            // Back to the song the listener had when the app was last
+            // closed, paused. Once per launch; a no-op if something is
+            // already playing (CarPlay, a deep link).
+            Task { await queueController.restoreSavedSession() }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
@@ -115,6 +119,7 @@ struct AppShellView: View {
                 wasBackgrounded = true
                 networkStatus.suspend()
                 audioEngine.persistPlaybackPosition()
+                Task { await queueController.saveSessionNow() }
             default: break
             }
         }

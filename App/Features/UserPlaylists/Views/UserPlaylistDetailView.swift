@@ -88,6 +88,10 @@ struct UserPlaylistDetailView: View {
         }
         .task { await viewModel.loadIfNeeded() }
         .onDisappear { viewModel.stopCoverPoll() }
+        .onReceive(NotificationCenter.default.publisher(for: .userPlaylistCoverRebuildExpected)) { note in
+            guard let id = note.object as? String else { return }
+            viewModel.coverRebuildExpected(playlistID: id)
+        }
         // `users.playlist.updated`: the server-composited cover has landed.
         .onChange(of: eventBus.playlistUpdateCount) { _, _ in
             guard let id = viewModel.playlistID, eventBus.lastUpdatedPlaylistID == id else { return }

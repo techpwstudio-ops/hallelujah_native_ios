@@ -48,6 +48,20 @@ final class AudioEngine {
     @ObservationIgnored private var pendingSeek: (target: TimeInterval, until: Date)?
     private(set) var currentItemDuration: TimeInterval?
 
+    /// True while the current song is only CUED: restored from the last
+    /// session by `cue(queue:startAt:position:)`, shown in the mini player at
+    /// its saved position, but with nothing loaded into the player yet. The
+    /// first play tap loads it and starts it from that position. Nothing
+    /// touches the network or the analytics pipeline until then, so a launch
+    /// is never reported as a play.
+    private(set) var isCued = false
+
+    /// Throttles the position write the periodic time observer makes while
+    /// playing, so a force-quit (or an iOS kill in the background) loses at
+    /// most a few seconds, not everything since the last pause.
+    @ObservationIgnored private var lastPositionPersistAt = Date.distantPast
+    private static let positionPersistInterval: TimeInterval = 10
+
     private let player = AVQueuePlayer()
     private let sourceResolver: AudioSourceResolver
     private let qualitySelector: AudioQualitySelector
@@ -256,8 +270,9 @@ final class AudioEngine {
     /// replacement-vs-append/"play next" surface T33's orchestrator will
     /// want is deliberately not here yet — this is the minimum a caller
     /// needs to start something playing.
-    func play(queue: [Song], startAt index: Int) async {
+    func play(queue: [Song], startAt index: Int, startPosition: TimeInterval = 0) async {
         guard queue.indices.contains(index) else { return }
+        isCued = false
         startGeneration &+= 1
         let generation = startGeneration
         isStartPending = true
@@ -265,7 +280,7 @@ final class AudioEngine {
         logicalIndex = index
         retriedViaProxy.removeAll()
         unresolvableSongIDs.removeAll()
-        await loadCurrentAndAheadItems()
+        await loadCurrentAndAheadItems(startPosition: startPosition)
         if cancelledStartGeneration == generation {
             // The listener tapped pause while this was loading: leave the
             // song loaded and paused, and let their next tap play it.
@@ -293,6 +308,41 @@ final class AudioEngine {
         if intendsToPlay { pause() } else { resume() }
     }
 
+    /// Puts `queue[index]` up as the current song, paused at `position`,
+    /// WITHOUT loading it: the relaunch restore (`QueueController.
+    /// restoreSavedSession`). The mini player, full player, lock screen and
+    /// CarPlay all show it; `resume()` (any play button) loads it and starts
+    /// from `currentPosition`, so a scrub made while cued is honoured too.
+    /// Only for an idle engine: it never replaces something already loaded.
+    func cue(queue: [Song], startAt index: Int, position: TimeInterval) {
+        guard queue.indices.contains(index), currentSong == nil, status == .idle else { return }
+        startGeneration &+= 1
+        isStartPending = false
+        cancelledStartGeneration = nil
+        player.removeAllItems()
+        itemSongIDs.removeAll()
+        logicalQueue = queue
+        logicalIndex = index
+        let song = queue[index]
+        currentItemDuration = song.duration.flatMap { $0 > 0 ? TimeInterval($0) : nil }
+        currentPosition = max(0, position)
+        isCued = true
+        currentSong = song
+        status = .paused
+    }
+
+    /// Swaps the cued song for a fresher copy of itself (the detail call made
+    /// after a restore: real duration, favourite state, creator). Does nothing
+    /// once the song has started or anything else has replaced it.
+    func replaceCuedSong(_ song: Song) {
+        guard isCued, currentSong?.id == song.id,
+              logicalQueue.indices.contains(logicalIndex), logicalQueue[logicalIndex].id == song.id
+        else { return }
+        logicalQueue[logicalIndex] = song
+        currentSong = song
+        if let duration = song.duration, duration > 0 { currentItemDuration = TimeInterval(duration) }
+    }
+
     /// Re-splices the resident ahead-window around a reordered queue
     /// WITHOUT restarting the currently-playing item — used by
     /// `QueueController` for shuffle toggle and manual reorder, neither of
@@ -307,6 +357,20 @@ final class AudioEngine {
         // caught up, and trusting a stale index here restarted the previous
         // song (adding a second playlist right at a track change did it).
         let resolvedIndex = currentSong.flatMap { Self.index(of: $0.id, in: queue, near: currentIndex) }
+        if isCued {
+            // Nothing is loaded yet: just remember the new order. Filling the
+            // ahead-window now would make the NEXT song the player's current
+            // item. A cued song dropped from the queue cues the given position.
+            guard let index = resolvedIndex ?? (queue.indices.contains(currentIndex) ? currentIndex : nil) else { return }
+            logicalQueue = queue
+            logicalIndex = index
+            if currentSong?.id != queue[index].id {
+                currentSong = queue[index]
+                currentPosition = 0
+                currentItemDuration = queue[index].duration.flatMap { $0 > 0 ? TimeInterval($0) : nil }
+            }
+            return
+        }
         guard let resolvedIndex else {
             // The current song is no longer in the queue at all: start the
             // given position fresh.
@@ -328,6 +392,8 @@ final class AudioEngine {
     /// current song has no quality to change, so only its ahead items are
     /// rebuilt.
     func reloadSourcesAtCurrentPosition() async {
+        // A cued song is built at the new quality when it is first played.
+        guard !isCued else { return }
         guard let song = currentSong,
               logicalQueue.indices.contains(logicalIndex),
               logicalQueue[logicalIndex].id == song.id
@@ -371,6 +437,17 @@ final class AudioEngine {
     }
 
     func resume() {
+        // The song restored from the last session: load it now and start it
+        // where the listener left off (or wherever they scrubbed to since).
+        if isCued {
+            let queue = logicalQueue
+            let index = logicalIndex
+            let position = currentPosition
+            isCued = false
+            status = .loading
+            Task { await play(queue: queue, startAt: index, startPosition: position) }
+            return
+        }
         // A tap on play after the listener cancelled a start that is still
         // loading: re-arm that start instead of calling play() here, so
         // `play(queue:startAt:)` stays the only thing that starts a loading
@@ -427,6 +504,10 @@ final class AudioEngine {
     }
 
     func pause() {
+        // A cued song is already paused and nothing is loaded. Going on would
+        // start the keep-alive, which activates the audio session and would
+        // cut off another app's audio on a launch where nothing was played.
+        if isCued { return }
         // A pause while a tapped song is still loading cancels its start:
         // `play(queue:startAt:)` checks this before it would call play().
         if isStartPending {
@@ -437,6 +518,7 @@ final class AudioEngine {
         // Mid-load the player may already be paused (nothing in it yet), so
         // no `timeControlStatus` change arrives to clear `.loading`.
         if status == .loading { status = .paused }
+        persistPlaybackPosition()
         startKeepAlive()
     }
 
@@ -445,6 +527,7 @@ final class AudioEngine {
     /// playing" rather than a paused track.
     func stop() {
         persistPlaybackPosition()
+        isCued = false
         player.pause()
         player.removeAllItems()
         itemSongIDs.removeAll()
@@ -507,16 +590,30 @@ final class AudioEngine {
     /// `savePlaybackState` (`audio_service.dart:1670-1680`): called on app
     /// background (`AppShellView`'s `scenePhase` hook, matching
     /// `_applyBackgroundSuspendFlow`'s `audioHandler.savePlaybackState()`
-    /// call site) so a force-quit doesn't lose more than a few seconds of
-    /// position. Dart's own read-back/restore-on-launch call site
-    /// (`RestoreLastSongEvent`, `launch_app.dart:224-228`) is commented out
-    /// in the shipped app — this only ports the WRITE half that's actually
-    /// active; see `PlaybackAnalyticsRecorder`'s doc comment for why the
-    /// restore-on-launch half isn't built here.
+    /// call site), on pause, and every 10 s while playing, so a force-quit
+    /// loses at most a few seconds. Read back on launch by
+    /// `QueueController.restoreSavedSession()`, which cues the saved queue
+    /// at this position.
     func persistPlaybackPosition() {
         guard let currentSong else { return }
         keyValueStore.setString(currentSong.id, forKey: Self.lastSongIDKey)
         keyValueStore.setString(String(Int(currentPosition * 1000)), forKey: Self.lastSongPositionMSKey)
+    }
+
+    /// The position `persistPlaybackPosition()` last saved, if it was saved
+    /// for `songID`; `nil` for any other song.
+    func savedPlaybackPosition(for songID: String) -> TimeInterval? {
+        guard keyValueStore.string(forKey: Self.lastSongIDKey) == songID,
+              let raw = keyValueStore.string(forKey: Self.lastSongPositionMSKey),
+              let milliseconds = Int(raw), milliseconds > 0
+        else { return nil }
+        return TimeInterval(milliseconds) / 1000
+    }
+
+    /// Sign-out / an explicit Stop: the next launch must not bring it back.
+    func forgetSavedPlaybackPosition() {
+        keyValueStore.removeValue(forKey: Self.lastSongIDKey)
+        keyValueStore.removeValue(forKey: Self.lastSongPositionMSKey)
     }
 
     /// The one sanctioned way to mutate `currentSong` from outside this
@@ -667,7 +764,8 @@ final class AudioEngine {
     private func handleMediaServicesReset() async {
         logger.warning("media services were reset; rebuilding the player items")
         configureAudioSession()
-        guard currentSong != nil else { return }
+        // A cued song has no item to rebuild; it loads on its first play.
+        guard currentSong != nil, !isCued else { return }
         let wasPlaying = status == .playing || status == .loading
         await rebuildCurrentItem(resume: wasPlaying)
     }
@@ -701,7 +799,7 @@ final class AudioEngine {
 
     // MARK: - Queue / item loading
 
-    private func loadCurrentAndAheadItems() async {
+    private func loadCurrentAndAheadItems(startPosition: TimeInterval = 0) async {
         guard logicalQueue.indices.contains(logicalIndex) else { return }
         status = .loading
 
@@ -720,11 +818,18 @@ final class AudioEngine {
         onSongChanged?(currentSongToLoad)
         currentItemDuration = nil
         currentPosition = 0
+        if startPosition > 0 {
+            // Resuming a restored song: queued on the not-yet-ready item, the
+            // plain `seek(to:)` overload simply waits until it is ready.
+            seekSynchronously(to: startPosition)
+            currentPosition = startPosition
+            pendingSeek = (startPosition, Date().addingTimeInterval(1.5))
+        }
         // `setAudioSources` (`audio_service.dart:1634-1639`): "save song ID
         // at position 0 so an app kill mid-play still captures which song
         // was last loaded; position is updated again on pause/background."
         keyValueStore.setString(currentSongToLoad.id, forKey: Self.lastSongIDKey)
-        keyValueStore.setString("0", forKey: Self.lastSongPositionMSKey)
+        keyValueStore.setString(String(Int(startPosition * 1000)), forKey: Self.lastSongPositionMSKey)
 
         await fillAheadWindow()
     }
@@ -920,6 +1025,11 @@ final class AudioEngine {
                 }
                 self.currentPosition = time.seconds
                 self.feedStallDetector()
+                if self.status == .playing,
+                   Date().timeIntervalSince(self.lastPositionPersistAt) >= Self.positionPersistInterval {
+                    self.lastPositionPersistAt = Date()
+                    self.persistPlaybackPosition()
+                }
                 if let duration = self.player.currentItem?.duration, duration.isNumeric, duration.seconds.isFinite {
                     self.currentItemDuration = duration.seconds
                 }

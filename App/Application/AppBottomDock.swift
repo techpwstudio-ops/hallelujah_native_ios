@@ -42,7 +42,9 @@ struct MiniPlayerInsetView: View {
         .animation(MotionCurve.dockShow, value: coordinator.isMiniPlayerVisible)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { coordinator.dockInsetHeight = $0 }
         // `DashboardNavBloc._canShowPlayer`: playback present <-> player shown.
-        .onChange(of: audioEngine.currentSong) { _, newValue in
+        // `initial`: a song cued on launch (`restoreSavedSession`) can land
+        // before this view first renders.
+        .onChange(of: audioEngine.currentSong, initial: true) { _, newValue in
             coordinator.isPlaybackActive = (newValue != nil)
         }
     }
