@@ -67,12 +67,12 @@ final class SleepTimerController {
 
     /// `_onSleepTriggered` -> `StopPlayerEvent`: the timer doesn't just pause,
     /// it ends the session (queue cleared, mini player gone), so the listener
-    /// who fell asleep wakes to a quiet, idle app. Position is persisted
-    /// first so the song can still be found again.
+    /// who fell asleep wakes to a quiet, idle app. Position and queue are
+    /// kept, so the next launch cues the song where they fell asleep.
     private func fire() {
         engine.persistPlaybackPosition()
         if let queueController = DependencyContainer.current.resolveIfRegistered(QueueController.self) {
-            queueController.clear()
+            queueController.clear(keepSavedSession: true)
         } else {
             engine.stop()
         }
