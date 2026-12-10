@@ -82,6 +82,15 @@ final class AudioEngine {
     /// or skipped) lowers the hold and calls `resume()`, which starts it.
     var isPlaybackHeld = false
 
+    /// Bumped by every `play(queue:startAt:)`. With the two below it lets a
+    /// tap during the load cancel (or re-arm) that load's start without a
+    /// second play() ever being issued for it.
+    private var startGeneration = 0
+    /// True from `play(queue:startAt:)` being called until it starts playback.
+    private var isStartPending = false
+    /// The `startGeneration` whose start the listener cancelled mid-load.
+    private var cancelledStartGeneration: Int?
+
     /// T38 — `last_song_id`/`last_song_position_ms` (`audio_service.dart:1637-1680`,
     /// `savePlaybackState`): the resume-position mechanism, independent of
     /// the playback-analytics pipeline entirely (a different, simpler
@@ -240,12 +249,39 @@ final class AudioEngine {
     /// needs to start something playing.
     func play(queue: [Song], startAt index: Int) async {
         guard queue.indices.contains(index) else { return }
+        startGeneration &+= 1
+        let generation = startGeneration
+        isStartPending = true
         logicalQueue = queue
         logicalIndex = index
         retriedViaProxy.removeAll()
         unresolvableSongIDs.removeAll()
         await loadCurrentAndAheadItems()
+        if cancelledStartGeneration == generation {
+            // The listener tapped pause while this was loading: leave the
+            // song loaded and paused, and let their next tap play it.
+            cancelledStartGeneration = nil
+            isStartPending = false
+            if status == .loading { status = .paused }
+            return
+        }
+        // An older load finishing after a newer one the listener cancelled
+        // must not start the speakers either.
+        if generation != startGeneration, cancelledStartGeneration == startGeneration { return }
+        if generation == startGeneration { isStartPending = false }
         activateSessionAndPlay()
+    }
+
+    /// What the play/pause button shows: the listener's intent. A song that
+    /// is loading or buffering is one they asked to hear, so it shows PAUSE
+    /// (with a spinner — see `PlayerPlayPauseDisc`), never a dimmed play
+    /// icon, as Spotify and Apple Music do.
+    var intendsToPlay: Bool { status == .playing || status == .loading }
+
+    /// The one tap handler for every play/pause button, so they all mean the
+    /// same thing: pause what is playing or about to play, else play.
+    func togglePlayPause() {
+        if intendsToPlay { pause() } else { resume() }
     }
 
     /// Re-splices the resident ahead-window around a reordered queue
@@ -326,6 +362,16 @@ final class AudioEngine {
     }
 
     func resume() {
+        // A tap on play after the listener cancelled a start that is still
+        // loading: re-arm that start instead of calling play() here, so
+        // `play(queue:startAt:)` stays the only thing that starts a loading
+        // queue and rapid taps can never start it twice.
+        if let cancelled = cancelledStartGeneration, cancelled == startGeneration {
+            cancelledStartGeneration = nil
+            isStartPending = true
+            status = .loading
+            return
+        }
         // A song that failed (a stream refused after hours in the
         // background, its one retry used up) can't be played again as it
         // is: `play()` on a dead item does nothing, which is the "play
@@ -372,7 +418,16 @@ final class AudioEngine {
     }
 
     func pause() {
+        // A pause while a tapped song is still loading cancels its start:
+        // `play(queue:startAt:)` checks this before it would call play().
+        if isStartPending {
+            isStartPending = false
+            cancelledStartGeneration = startGeneration
+        }
         player.pause()
+        // Mid-load the player may already be paused (nothing in it yet), so
+        // no `timeControlStatus` change arrives to clear `.loading`.
+        if status == .loading { status = .paused }
         startKeepAlive()
     }
 
