@@ -30,18 +30,63 @@ final class UserPlaylistDetailViewModel {
     private(set) var failureMessage: String?
     /// Follow state + share link for the action row (non-owner Follow button, Share).
     let actions: UserPlaylistActionsViewModel?
+    /// The Sort menu's choice, remembered per playlist on this device. A view
+    /// only: the server orders the pages, the playlist itself never changes.
+    private(set) var sort: UserPlaylistSort
+    /// True while a new sort order is being fetched (the rows dim meanwhile).
+    private(set) var isResorting = false
 
     private let repository: any UserPlaylistRepository
     private let currentUserStore: CurrentUserStore
     private let logger = AppLogger(category: .content)
     private var loadTask: Task<Void, Never>?
     private var coverPollTask: Task<Void, Never>?
+    private let sortStore = UserPlaylistSortStore()
 
     init(playlistID: String?, container: DependencyContainer = .current) {
         self.playlistID = playlistID
         repository = container.resolve()
         currentUserStore = container.resolve()
         actions = playlistID.map { UserPlaylistActionsViewModel(playlistID: $0, container: container) }
+        sort = sortStore.sort(for: playlistID)
+    }
+
+    /// Remembers the choice and re-fetches page 1 in the new order. The header
+    /// and the old rows stay on screen until the new order arrives (`load`
+    /// would drop to `.loading` and blank the page). A page still loading in
+    /// the old order is cancelled so it can't be appended to the new one.
+    func setSort(_ newSort: UserPlaylistSort) async {
+        guard newSort != sort else { return }
+        sort = newSort
+        sortStore.setSort(newSort, for: playlistID)
+        loadTask?.cancel()
+        loadTask = nil
+        isLoadingMore = false
+        guard let playlistID else { return }
+        switch state {
+        case .loaded, .empty: break
+        case .loading, .failed:
+            await load(page: 1)
+            return
+        }
+        isResorting = true
+        let task = Task {
+            do {
+                let result = try await repository.fetchSongs(playlistID: playlistID, page: 1, sort: newSort.queryValue)
+                guard !Task.isCancelled, sort == newSort else { return }
+                state = result.songs.items.isEmpty
+                    ? .empty(playlist: result.playlist)
+                    : .loaded(playlist: result.playlist, songs: result.songs)
+            } catch {
+                // Old rows stay; the menu still shows the new choice, so a
+                // pull-to-refresh fetches it again.
+                logger.warning("playlist \(playlistID) sort \(newSort.rawValue) failed: \(error)")
+            }
+        }
+        loadTask = task
+        await task.value
+        if loadTask == task { loadTask = nil }
+        if sort == newSort { isResorting = false }
     }
 
     func loadIfNeeded() async {
@@ -136,7 +181,9 @@ final class UserPlaylistDetailViewModel {
                 loadTask = nil
             }
             do {
-                let next = try await repository.fetchSongs(playlistID: playlistID, page: page.page + 1)
+                let next = try await repository.fetchSongs(playlistID: playlistID, page: page.page + 1, sort: sort.queryValue)
+                // The sort changed while this page was in flight.
+                guard !Task.isCancelled else { return }
                 state = .loaded(playlist: playlist, songs: Paginated(
                     items: page.items + next.songs.items, page: next.songs.page, perPage: next.songs.perPage,
                     total: next.songs.total, totalPages: next.songs.totalPages, hasMore: next.songs.hasMore
@@ -191,7 +238,9 @@ final class UserPlaylistDetailViewModel {
         loadTask = Task {
             defer { loadTask = nil }
             do {
-                let result = try await repository.fetchSongs(playlistID: playlistID, page: page)
+                let result = try await repository.fetchSongs(playlistID: playlistID, page: page, sort: sort.queryValue)
+                // Replaced by a load in another sort order.
+                guard !Task.isCancelled else { return }
                 isOwner = result.playlist.isOwned(by: await currentUserStore.user?.id)
                 actions?.setVisibility(result.playlist.visibility)
                 if !isOwner { await actions?.loadFollowState() }
@@ -199,6 +248,7 @@ final class UserPlaylistDetailViewModel {
                     ? .empty(playlist: result.playlist)
                     : .loaded(playlist: result.playlist, songs: result.songs)
             } catch {
+                if Task.isCancelled { return }
                 logger.warning("playlist \(playlistID) page \(page) failed: \(error)")
                 if UserFacingError.isTransportFailure(error) {
                     failureMessage = UserFacingError.message(for: error)

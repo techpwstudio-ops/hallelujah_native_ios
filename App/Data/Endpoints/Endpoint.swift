@@ -304,8 +304,13 @@ extension Endpoint {
     /// `getSongsByUserPlaylist` — `/library/user-playlist/:playlistId/songs?page=`.
     /// `perPage` defaults server-side to 10, same precedent as
     /// `userPlaylists(page:)` above.
-    static func userPlaylistSongs(playlistId: String, page: Int) -> Endpoint {
-        .get("/library/user-playlist/\(playlistId)/songs?page=\(page)")
+    /// `sort` (`title`, `artist`, `album`, `added_desc`, `added_asc`) orders
+    /// every page server-side; nil keeps the playlist's own order.
+    static func userPlaylistSongs(playlistId: String, page: Int, sort: String? = nil) -> Endpoint {
+        guard let sort, !sort.isEmpty else {
+            return .get("/library/user-playlist/\(playlistId)/songs?page=\(page)")
+        }
+        return .get("/library/user-playlist/\(playlistId)/songs?page=\(page)&sort=\(sort)")
     }
 
     // MARK: Search (T40/T41) — `SEARCH_API.md` (`GET /api/search`) and its

@@ -44,8 +44,10 @@ final class UserPlaylistMenuViewModel {
         defer { isBusy = false }
         var songs: [Song] = []
         var page = 1
+        // In the order the playlist page shows (its remembered Sort choice).
+        let sort = UserPlaylistSortStore().sort(for: playlistID).queryValue
         while page <= 20 {
-            guard let result = try? await repository.fetchSongs(playlistID: playlistID, page: page) else { break }
+            guard let result = try? await repository.fetchSongs(playlistID: playlistID, page: page, sort: sort) else { break }
             songs.append(contentsOf: result.songs.items)
             if !result.songs.hasMore { break }
             page += 1

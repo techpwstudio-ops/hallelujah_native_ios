@@ -25,7 +25,7 @@ final class FakeUserPlaylistRepository: UserPlaylistRepository, @unchecked Senda
     func deletePlaylist(id: String) async throws { throw Failure() }
     func attachSongs(playlistID: String, songIDs: [String]) async throws { throw Failure() }
     func detachSongs(playlistID: String, songIDs: [String]) async throws { throw Failure() }
-    func fetchSongs(playlistID: String, page: Int) async throws -> UserPlaylistSongsPage { throw Failure() }
+    func fetchSongs(playlistID: String, page: Int, sort: String?) async throws -> UserPlaylistSongsPage { throw Failure() }
 
     func toggleVisibility(id: String) async throws -> UserPlaylist {
         visibilityCalls.append(id)

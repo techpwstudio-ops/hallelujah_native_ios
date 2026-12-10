@@ -83,8 +83,8 @@ final class RemoteUserPlaylistRepository: UserPlaylistRepository {
         }
     }
 
-    func fetchSongs(playlistID: String, page: Int) async throws -> UserPlaylistSongsPage {
-        let response = try await client.sendReadSnapshot(.userPlaylistSongs(playlistId: playlistID, page: page), snapshot: page == 1)
+    func fetchSongs(playlistID: String, page: Int, sort: String?) async throws -> UserPlaylistSongsPage {
+        let response = try await client.sendReadSnapshot(.userPlaylistSongs(playlistId: playlistID, page: page, sort: sort), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }

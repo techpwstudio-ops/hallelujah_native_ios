@@ -211,6 +211,7 @@ struct UserPlaylistDetailView: View {
                 ParityIconButton(systemName: "square.and.arrow.up", size: 22, tooltip: "Share", hitSize: 40) {
                     isSharePresented = true
                 }
+                sortMenu
                 Spacer(minLength: 0)
                 ParityShuffleButton(isOn: queueController.isShuffled) {
                     Task { await queueController.toggleShuffle() }
@@ -225,6 +226,31 @@ struct UserPlaylistDetailView: View {
         .padding(.leading, Dimens.screenPaddingAll * 2)
         .padding(.trailing, Dimens.screenPaddingAll * 2)
         .padding(.top, 6)
+    }
+
+    /// Sort: a view only. The server orders every page, the choice is kept per
+    /// playlist on this device, and Play / a row tap queue the order shown.
+    private var sortMenu: some View {
+        Menu {
+            Picker(selection: Binding(
+                get: { viewModel.sort },
+                set: { newSort in Task { await viewModel.setSort(newSort) } }
+            )) {
+                ForEach(UserPlaylistSort.allCases) { option in
+                    Text(option.label).tag(option)
+                }
+            } label: {
+                Text("Sort")
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.system(size: 20))
+                .foregroundStyle(viewModel.sort == .playlistOrder ? Color.white : ParityColor.yellow500)
+                .frame(width: 40, height: 40)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text("Sort"))
+        .accessibilityValue(Text(viewModel.sort.label))
     }
 
     /// `FollowButton`: `Icons.add_circle_outline` / green `Icons.check_circle`,
@@ -331,11 +357,17 @@ struct UserPlaylistDetailView: View {
             }
         }
         .padding(.horizontal, Dimens.screenPaddingAll)
+        .opacity(viewModel.isResorting ? 0.4 : 1)
+        .animation(.easeInOut(duration: 0.2), value: viewModel.isResorting)
     }
 
     @ViewBuilder
     private func row(song: Song, index: Int) -> some View {
-        let item = CreatorSongRow(song: song, userPlaylistID: viewModel.isOwner ? playlist?.id : nil) {
+        let item = CreatorSongRow(
+            song: song,
+            userPlaylistID: viewModel.isOwner ? playlist?.id : nil,
+            subtitleOverride: viewModel.sort.rowSubtitle(for: song)
+        ) {
             play(song: song)
         }
         if index < Self.staggerCount {
