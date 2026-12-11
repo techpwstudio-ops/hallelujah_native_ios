@@ -24,8 +24,16 @@ protocol AppCheckTokenSource: Sendable {
 final class AppCheckTokenCache: @unchecked Sendable {
     /// `_kAppCheckTtl`.
     static let timeToLive: TimeInterval = 45 * 60
-    /// `_kAppCheckMaxWait`.
+    /// `_kAppCheckMaxWait`: the default for a direct caller of `currentToken`.
     static let maxWait: Duration = .milliseconds(1500)
+    /// `_kAppCheckUserWait`: what an ordinary request waits — nothing. The
+    /// server only observes the header (`monitor`) and calls a missing token
+    /// undecided, so a screen must never wait on Firebase. A token fetched
+    /// at launch (`warmUp`) or by an earlier request is sent when there is
+    /// one; the fetch a request starts lands in the cache for the next one.
+    /// Revisit before App Check `enforce` mode: then a tokenless request is
+    /// refused, and a short wait would beat a refusal.
+    static let userFacingWait: Duration = .zero
     /// `_kAppCheckPatientWait` — background uploads the server scores.
     static let patientWait: Duration = .seconds(10)
     /// `_kAppCheckFailureBackoff`.
@@ -52,8 +60,16 @@ final class AppCheckTokenCache: @unchecked Sendable {
         self.source = source
     }
 
+    /// Starts the first fetch at launch, so the first screens' requests
+    /// usually already have a token without waiting for one.
+    func warmUp(now: Date = Date()) {
+        _ = fetchIfNeeded(now: now)
+    }
+
     func currentToken(now: Date = Date(), maxWait: Duration = AppCheckTokenCache.maxWait) async -> String? {
         guard let fetch = fetchIfNeeded(now: now) else { return storedToken(now: now) }
+        // No wait at all: the fetch just started runs on for the next request.
+        if maxWait <= .zero { return storedToken(now: now) }
         if let value = await AsyncDeadline.value(of: fetch, within: maxWait) {
             return value ?? storedToken(now: now)
         }
@@ -236,6 +252,7 @@ final class RequestHeaderProvider: Sendable {
 
     func installAppCheckSource(_ source: any AppCheckTokenSource) {
         appCheckCache.install(source)
+        appCheckCache.warmUp()
     }
 
     /// Sign-out: the next request fetches a fresh App Check token.
@@ -244,9 +261,9 @@ final class RequestHeaderProvider: Sendable {
     }
 
     /// `patientAppCheck`: wait `AppCheckTokenCache.patientWait` for a token
-    /// instead of `maxWait` (the analytics upload; see `AppCheckTokenCache`).
+    /// instead of none at all (the analytics upload; see `AppCheckTokenCache`).
     func headers(patientAppCheck: Bool = false) async -> [String: String] {
-        let appCheckWait = patientAppCheck ? AppCheckTokenCache.patientWait : AppCheckTokenCache.maxWait
+        let appCheckWait = patientAppCheck ? AppCheckTokenCache.patientWait : AppCheckTokenCache.userFacingWait
         return [
             "app-check-token": await appCheckCache.currentToken(maxWait: appCheckWait) ?? "",
             "device-id": deviceIdentity.deviceID ?? "",

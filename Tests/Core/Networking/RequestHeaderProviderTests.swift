@@ -55,9 +55,11 @@ struct RequestHeaderProviderTests {
     private let info = DeviceHeaderInfo(model: "iPhone15,2", appVersion: "2.4.0", buildNumber: "87", os: "ios")
 
     @Test func sendsEverythingBuildHeadersSends() async {
+        let cache = AppCheckTokenCache(source: CountingAppCheckSource(["tok"]))
+        _ = await cache.currentToken(maxWait: .seconds(1)) // a token is already cached
         let provider = RequestHeaderProvider(
             deviceIdentity: DeviceIdentityStore(persistence: InMemoryDeviceIDPersistence("dev-1")),
-            appCheckCache: AppCheckTokenCache(source: CountingAppCheckSource(["tok"])),
+            appCheckCache: cache,
             deviceInfo: info
         )
         let headers = await provider.headers()
@@ -115,6 +117,23 @@ struct RequestHeaderProviderTests {
         try? await Task.sleep(for: .milliseconds(2300))
         #expect(await cache.currentToken(maxWait: .milliseconds(100)) == "late")
         #expect(source.fetches == 1)
+    }
+
+    @Test func anOrdinaryRequestNeverWaitsForAppCheck() async {
+        let source = SlowAppCheckSource(delay: .seconds(2), token: "late")
+        let cache = AppCheckTokenCache(source: source)
+        let provider = RequestHeaderProvider(
+            deviceIdentity: DeviceIdentityStore(persistence: InMemoryDeviceIDPersistence("dev-1")),
+            appCheckCache: cache,
+            deviceInfo: info
+        )
+        let clock = ContinuousClock()
+        let start = clock.now
+        let headers = await provider.headers()
+        #expect(clock.now - start < .milliseconds(500))
+        #expect(headers["app-check-token"] == "")
+        // The fetch it started carries on and serves a later request.
+        #expect(await cache.currentToken(maxWait: .seconds(3)) == "late")
     }
 
     @Test func concurrentRequestsShareOneFetch() async {
