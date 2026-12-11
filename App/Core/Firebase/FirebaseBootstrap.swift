@@ -47,6 +47,9 @@ enum FirebaseBootstrap {
         // `buildHeaders()`'s `app-check-token` (`DioService.dart`) — every
         // `HTTPClient` reads the cached token through the shared provider.
         RequestHeaderProvider.shared.installAppCheckSource(FirebaseAppCheckTokenSource())
+        // Renews the token in the background before it expires, and tries
+        // nothing while offline. Requests never wait for it.
+        AppCheckTokenLifecycle.shared.start(cache: RequestHeaderProvider.shared.appCheckTokens)
 
         Crashlytics.crashlytics().setCrashlyticsCollectionEnabled(
             AppConfiguration.current.crashReportingEnabled

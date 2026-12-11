@@ -147,15 +147,52 @@ struct RequestHeaderProviderTests {
         #expect(source.fetches == 1)
     }
 
-    @Test func aFailedFetchIsNotRetriedForTwoMinutes() async {
-        let source = CountingAppCheckSource([nil, "tok"])
-        let cache = AppCheckTokenCache(source: source)
+    @Test func aFailedFetchBacksOffThirtySecondsThenDoubles() async {
+        let source = CountingAppCheckSource([nil, nil, "tok"])
+        let cache = AppCheckTokenCache(source: source, jitter: { 1 })
         let start = Date(timeIntervalSince1970: 1_000_000)
 
         #expect(await cache.currentToken(now: start) == nil)
-        #expect(await cache.currentToken(now: start.addingTimeInterval(60)) == nil)
+        #expect(await cache.currentToken(now: start.addingTimeInterval(20)) == nil)
         #expect(source.fetches == 1) // no second attempt inside the back-off
-        #expect(await cache.currentToken(now: start.addingTimeInterval(121)) == "tok")
+        #expect(await cache.currentToken(now: start.addingTimeInterval(31)) == nil)
+        #expect(source.fetches == 2)
+        // Second failure: 60 s from then.
+        #expect(await cache.currentToken(now: start.addingTimeInterval(80)) == nil)
+        #expect(source.fetches == 2)
+        #expect(await cache.currentToken(now: start.addingTimeInterval(92)) == "tok")
+        #expect(source.fetches == 3)
+    }
+
+    @Test func backoffDoublesUpToFifteenMinutes() {
+        #expect(AppCheckTokenCache.backoff(afterFailures: 1) == 30)
+        #expect(AppCheckTokenCache.backoff(afterFailures: 2) == 60)
+        #expect(AppCheckTokenCache.backoff(afterFailures: 3) == 120)
+        #expect(AppCheckTokenCache.backoff(afterFailures: 20) == 15 * 60)
+    }
+
+    @Test func offlineNothingIsTriedAndTheHeldTokenIsStillSent() async {
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let token = Self.jwt(exp: start.addingTimeInterval(60 * 60))
+        let source = CountingAppCheckSource([token, "next"])
+        let cache = AppCheckTokenCache(source: source)
+        #expect(await cache.currentToken(now: start) == token)
+
+        cache.setOnlineCheck { false }
+        // Due for renewal, but offline: no fetch, and the still-valid token goes out.
+        #expect(await cache.currentToken(now: start.addingTimeInterval(57 * 60), maxWait: .seconds(1)) == token)
+        #expect(source.fetches == 1)
+        // Past its own expiry: nothing, never the dead token.
+        #expect(await cache.currentToken(now: start.addingTimeInterval(60 * 60)) == nil)
+    }
+
+    @Test func backOnlineDropsTheBackOffAndFetchesAtOnce() async {
+        let source = CountingAppCheckSource([nil, "tok"])
+        let cache = AppCheckTokenCache(source: source, jitter: { 1 })
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        #expect(await cache.currentToken(now: start) == nil) // fails, backs off 30 s
+        cache.networkChanged(online: true, now: start.addingTimeInterval(5))
+        #expect(await cache.currentToken(now: start.addingTimeInterval(6), maxWait: .seconds(1)) == "tok")
         #expect(source.fetches == 2)
     }
 
@@ -180,8 +217,11 @@ struct RequestHeaderProviderTests {
         let start = Date(timeIntervalSince1970: 1_000_000)
         let refresh = AppCheckTokenCache.refreshAt(cachedAt: start, expiresAt: start.addingTimeInterval(30 * 60))
         #expect(refresh == start.addingTimeInterval(25 * 60))
-        let long = AppCheckTokenCache.refreshAt(cachedAt: start, expiresAt: start.addingTimeInterval(7 * 86_400))
-        #expect(long == start.addingTimeInterval(45 * 60))
+        // A longer console lifetime means fewer fetches: renewed 5 min before ITS expiry.
+        let long = AppCheckTokenCache.refreshAt(cachedAt: start, expiresAt: start.addingTimeInterval(12 * 3_600))
+        #expect(long == start.addingTimeInterval(12 * 3_600 - 5 * 60))
+        // No readable expiry: 45 minutes.
+        #expect(AppCheckTokenCache.refreshAt(cachedAt: start, expiresAt: nil) == start.addingTimeInterval(45 * 60))
     }
 
     @Test func anExpiredTokenIsNeverSent() async {
