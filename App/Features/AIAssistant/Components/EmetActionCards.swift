@@ -7,6 +7,7 @@ struct EmetActionCards: View {
     let result: EmetAppActionResult
 
     @Environment(AppNavigationCoordinator.self) private var coordinator
+    @State private var audioEngine: AudioEngine = DependencyContainer.current.resolve()
 
     private static let artworkSize: CGFloat = 44
     private static let cardRadius: CGFloat = 14
@@ -57,7 +58,14 @@ struct EmetActionCards: View {
 
     private func row(_ action: EmetAppAction) -> some View {
         Button {
-            EmetActionRouter.open(action, coordinator: coordinator)
+            // The song already loaded in the player: the row is its play /
+            // pause button, the same toggle as the mini player. Any other
+            // song (or a different kind of card) opens as before.
+            if isCurrentSong(action) {
+                audioEngine.togglePlayPause()
+            } else {
+                EmetActionRouter.open(action, coordinator: coordinator)
+            }
         } label: {
             HStack(spacing: 12) {
                 leading(action)
@@ -74,9 +82,7 @@ struct EmetActionCards: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Image(systemName: action.kind == .song ? "play.circle.fill" : "chevron.right")
-                    .font(.system(size: action.kind == .song ? 24 : 13, weight: .semibold))
-                    .foregroundStyle(action.kind == .song ? Color.white : AIColors.white38)
+                trailing(action)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -84,6 +90,38 @@ struct EmetActionCards: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(accessibilityText(action)))
+    }
+
+    private func isCurrentSong(_ action: EmetAppAction) -> Bool {
+        guard action.kind == .song, let id = action.id, !id.isEmpty else { return false }
+        return audioEngine.currentSong?.id == id
+    }
+
+    @ViewBuilder
+    private func trailing(_ action: EmetAppAction) -> some View {
+        if action.kind == .song {
+            let current = isCurrentSong(action)
+            let loading = current && audioEngine.status == .loading
+            ZStack {
+                if loading {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(Color.white)
+                } else {
+                    Image(systemName: current && audioEngine.intendsToPlay ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 24, weight: .semibold))
+                        .foregroundStyle(Color.white)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: 28, height: 28)
+            .animation(.easeInOut(duration: 0.2), value: current && audioEngine.intendsToPlay)
+            .animation(.easeInOut(duration: 0.2), value: loading)
+        } else {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(AIColors.white38)
+        }
     }
 
     @ViewBuilder
