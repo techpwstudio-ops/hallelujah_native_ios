@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The "Video Quality" picker, the sibling of `AudioQualitySheet` and laid out the same way. It lists
-/// the five preferences; which of them a given episode can actually play is the player menu's job.
+/// the six preferences; which of them a given episode can actually play is the player menu's job.
 struct VideoQualitySheet: View {
     struct Option: Identifiable {
         let id: VideoQuality
@@ -15,6 +15,7 @@ struct VideoQualitySheet: View {
 
     private let options: [Option] = [
         Option(id: .auto, title: "Auto", subtitle: "Adjusts to your connection", badge: nil),
+        Option(id: .p360, title: "360p", subtitle: "Lowest data, for weak signals", badge: "~0.6 Mbps"),
         Option(id: .p480, title: "480p", subtitle: "Low data usage", badge: "~1.2 Mbps"),
         Option(id: .p720, title: "720p HD", subtitle: "Sharp and balanced", badge: "~2.5 Mbps"),
         Option(id: .p1080, title: "1080p Full HD", subtitle: "Sharpest streamed picture", badge: "~5 Mbps"),

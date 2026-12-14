@@ -34614,6 +34614,47 @@
         }
       }
     },
+    "360p": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "360p"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "360p"
+          }
+        },
+        "kn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "360p"
+          }
+        },
+        "ml": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "360p"
+          }
+        },
+        "ta": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "360p"
+          }
+        },
+        "te": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "360p"
+          }
+        }
+      }
+    },
     "480p": {
       "extractionState": "manual",
       "localizations": {
@@ -35102,6 +35143,47 @@
           "stringUnit": {
             "state": "translated",
             "value": "తక్కువ డేటా వినియోగం"
+          }
+        }
+      }
+    },
+    "Lowest data, for weak signals": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lowest data, for weak signals"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सबसे कम डेटा, कमज़ोर सिग्नल के लिए"
+          }
+        },
+        "kn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ಅತಿ ಕಡಿಮೆ ಡೇಟಾ, ದುರ್ಬಲ ಸಿಗ್ನಲ್‌ಗಾಗಿ"
+          }
+        },
+        "ml": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ഏറ്റവും കുറഞ്ഞ ഡാറ്റ, ദുർബലമായ സിഗ്നലിന്"
+          }
+        },
+        "ta": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "மிகக் குறைந்த டேட்டா, பலவீனமான சிக்னலுக்கு"
+          }
+        },
+        "te": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "అతి తక్కువ డేటా, బలహీన సిగ్నల్ కోసం"
           }
         }
       }
