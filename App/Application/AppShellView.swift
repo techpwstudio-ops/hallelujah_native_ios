@@ -252,13 +252,15 @@ private struct AppRouteDestinationView: View {
             DownloadsView(type: type)
         case .storageSettings:
             StorageSettingsView()
-        case let .contentSearch(userPlaylistID, _, _, isSelect):
+        case let .contentSearch(userPlaylistID, tags, _, isSelect):
             // `addToUserPlaylist` (`add_to_custom_playlist.dart`): the "+" on
             // a user playlist pushes this same search route in select mode.
             if isSelect, let userPlaylistID {
                 AddSongsToPlaylistView(playlistID: userPlaylistID)
             } else {
-                ContentSearchView()
+                // Outside select mode `tags` carries an opening query (Emet's
+                // "search for X" action); empty = the normal search page.
+                ContentSearchView(initialQuery: tags.first)
             }
         case let .seeAllSongs(type, _, image, imageVariants, _, uniqueIDWithType, label, _, dataID):
             SeeAllSongsView(

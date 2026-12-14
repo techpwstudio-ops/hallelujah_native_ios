@@ -32,6 +32,16 @@ final class AIChatViewModel {
     /// message id so a repeated page can't insert duplicate `Identifiable` rows.
     private(set) var nextCursor: String?
     private(set) var error: String?
+    /// What Emet asked the app to open when its last live reply finished
+    /// (a verse, a screen, a song, a podcast...). Set only for a reply that
+    /// just arrived — never for history — and only when the send asked for
+    /// app actions. The chat view opens it if it is still on screen and then
+    /// calls `consumeAutoOpen()`.
+    private(set) var pendingAutoOpen: EmetAppAction?
+
+    func consumeAutoOpen() {
+        pendingAutoOpen = nil
+    }
 
     var isBusy: Bool { isSending || isStreaming }
 
@@ -193,6 +203,9 @@ final class AIChatViewModel {
             messages.insert(result.userMessage, at: 0)
             messages.insert(result.aiMessage, at: 0)
             isSending = false
+            if payload.appActions {
+                pendingAutoOpen = EmetAppAction.autoOpenAction(in: result.aiMessage.toolData)
+            }
         } catch let sendError {
             if !messages.isEmpty {
                 messages[0].isError = true
@@ -228,6 +241,9 @@ final class AIChatViewModel {
                         applyDelta(placeholderID: placeholder.id, content: parsed.content, toolData: parsed.toolData)
                     case .done(let finalMessage):
                         finalizeStream(placeholderID: placeholder.id, with: finalMessage)
+                        if payload.appActions {
+                            pendingAutoOpen = EmetAppAction.autoOpenAction(in: finalMessage.toolData)
+                        }
                         return
                     case .cancelled(let finalMessage):
                         finalizeStream(placeholderID: placeholder.id, with: finalMessage)

@@ -317,6 +317,10 @@ struct AIChatConversationView: View {
     @State private var attachments: [AIPendingAttachment] = []
     @State private var isPhotoPickerPresented = false
     @State private var photoSelection: PhotosPickerItem?
+    /// Whether this transcript is on screen. Emet's auto-open only fires
+    /// while it is, so a reply that finishes after the user has moved on
+    /// never pulls them somewhere else.
+    @State private var isOnScreen = false
 
     private let uploadRepository: any UploadRepository = DependencyContainer.current.resolve()
 
@@ -357,7 +361,17 @@ struct AIChatConversationView: View {
             await sendInitialMessageIfNeeded()
         }
         .onAppear {
+            isOnScreen = true
             withAnimation(.easeOut(duration: 0.28)) { fadedIn = true }
+        }
+        .onDisappear { isOnScreen = false }
+        .onChange(of: viewModel.pendingAutoOpen) { _, action in
+            guard let action else { return }
+            viewModel.consumeAutoOpen()
+            // Not over the player or the voice overlay, and not after the
+            // user has left the chat.
+            guard isOnScreen, coordinator.presentedFullScreen == nil else { return }
+            EmetActionRouter.open(action, coordinator: coordinator)
         }
         .photosPicker(isPresented: $isPhotoPickerPresented, selection: $photoSelection, matching: .images)
         .onChange(of: photoSelection) { _, item in
