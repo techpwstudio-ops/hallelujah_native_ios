@@ -203,6 +203,11 @@ struct AISendPayload: Sendable {
     let provider: String?
     let attachments: [AIAttachmentPayload]
     let tts: Bool
+    /// Lets Emet use its app-action tools (open a verse, a screen, a song,
+    /// a playlist, a podcast). Sent as `appActions: true`; the server never
+    /// offers those tools without it, and never on voice. Off for the
+    /// reader's verse sheet, where jumping away would be wrong.
+    let appActions: Bool
 
     init(
         message: String?,
@@ -210,7 +215,8 @@ struct AISendPayload: Sendable {
         audioMimeType: String? = nil,
         provider: String? = nil,
         attachments: [AIAttachmentPayload] = [],
-        tts: Bool = false
+        tts: Bool = false,
+        appActions: Bool = true
     ) {
         self.message = message
         self.audioKey = audioKey
@@ -218,6 +224,7 @@ struct AISendPayload: Sendable {
         self.provider = provider
         self.attachments = attachments
         self.tts = tts
+        self.appActions = appActions
     }
 
     /// Streaming is safe only for plain text-only messages

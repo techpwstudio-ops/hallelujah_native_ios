@@ -250,6 +250,7 @@ final class AudioEngine {
         observePlayerAdvance()
         addTimeObserver()
         observeAccessLog()
+        ConnectionHintObserver.shared.start()
         NetworkQualityMonitor.shared.setLoweredHandler { [weak self] cap in
             Task { @MainActor in
                 await self?.networkCapLowered(to: cap)
@@ -1201,7 +1202,10 @@ final class AudioEngine {
             switch event {
             case .stall, .slowStart:
                 logger.info("playback \(event == .stall ? "stalled" : "started slowly") on song \(songID ?? "?"); lowering the network cap")
-                NetworkQualityMonitor.shared.recordStall(now: now)
+                NetworkQualityMonitor.shared.recordStall(
+                    playing: item.flatMap { itemQualities[ObjectIdentifier($0)] },
+                    now: now
+                )
             case .cleanPlay:
                 NetworkQualityMonitor.shared.recordCleanPlay(now: now)
             }
