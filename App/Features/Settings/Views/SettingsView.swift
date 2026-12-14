@@ -217,12 +217,17 @@ struct SettingsView: View {
         .parityFitSheet(isPresented: $isAudioQualityPickerPresented) {
             AudioQualitySheet(selected: selectedAudioQuality) { quality in
                 let changed = quality != selectedAudioQuality
+                // A slow connection may be holding playback below the choice.
+                // Picking (even the same value again) gives the choice a fresh
+                // try; if the connection still can't carry it, it drops again.
+                let wasLowered = NetworkQualityMonitor.shared.cap() < quality
+                NetworkQualityMonitor.shared.userChoseQuality()
                 audioQualitySelector.setUserSelectedQuality(quality)
                 selectedAudioQuality = quality
                 isAudioQualityPickerPresented = false
                 // `changeAudioQuality`'s `reloadSourcesAtCurrentPosition()`:
                 // what's already playing switches to the new quality now.
-                if changed {
+                if changed || wasLowered {
                     Task { await audioEngine.reloadSourcesAtCurrentPosition() }
                 }
             }
