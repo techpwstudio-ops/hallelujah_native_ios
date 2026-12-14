@@ -248,6 +248,7 @@ final class ConnectionHintObserver: @unchecked Sendable {
     private var started = false
     private var isConstrained = false
     private var isCellular = false
+    private var isExpensive = true
     private let monitor = NWPathMonitor()
     private let telephony = CTTelephonyNetworkInfo()
     private var radioObserver: NSObjectProtocol?
@@ -265,6 +266,7 @@ final class ConnectionHintObserver: @unchecked Sendable {
             lock.lock()
             isConstrained = path.status == .satisfied && path.isConstrained
             isCellular = path.status == .satisfied && path.usesInterfaceType(.cellular)
+            isExpensive = path.status != .satisfied || path.isExpensive
             lock.unlock()
             publish()
         }
@@ -277,6 +279,14 @@ final class ConnectionHintObserver: @unchecked Sendable {
             self?.publish()
         }
     }
+
+    /// Low Data Mode: the listener asked the phone to save data, so nothing
+    /// optional is fetched.
+    var saveData: Bool { lock.withLock { isConstrained } }
+
+    /// Wi‑Fi or a cable that iOS does not mark as expensive (a personal
+    /// hotspot is). False until the first path update.
+    var unmetered: Bool { lock.withLock { !isExpensive } }
 
     private func currentRadio() -> String? {
         let all = telephony.serviceCurrentRadioAccessTechnology

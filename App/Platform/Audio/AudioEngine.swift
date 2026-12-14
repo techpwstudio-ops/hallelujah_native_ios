@@ -221,6 +221,15 @@ final class AudioEngine {
     /// The quality each streamed item was built at, so a lowered network cap
     /// reloads only an item that is above it.
     @ObservationIgnored private var itemQualities: [ObjectIdentifier: AudioQuality] = [:]
+    /// The link each streamed item plays from, so a song really listened to
+    /// can be kept for replays (`PlayedSongCache`).
+    @ObservationIgnored private var itemStreams: [ObjectIdentifier: (url: URL, quality: AudioQuality, needsAuth: Bool)] = [:]
+    /// Items playing a copy from `PlayedSongCache`: no network, so they say
+    /// nothing about the connection (see `feedStallDetector`).
+    @ObservationIgnored private var cachedItems: Set<ObjectIdentifier> = []
+    /// The item whose play was already judged for `PlayedSongCache`, so the
+    /// check costs one comparison per tick after that.
+    @ObservationIgnored private var keepJudgedItem: ObjectIdentifier?
     /// The last time a lowered cap reloaded the current song. A reload drops
     /// the buffer, so two in a row would only make things worse.
     @ObservationIgnored private var lastNetworkDropAt: Date?
@@ -1086,6 +1095,7 @@ final class AudioEngine {
                 }
                 self.currentPosition = time.seconds
                 self.feedStallDetector()
+                self.maybeKeepCurrentSong()
                 if self.status == .playing,
                    Date().timeIntervalSince(self.lastPositionPersistAt) >= Self.positionPersistInterval {
                     self.lastPositionPersistAt = Date()
@@ -1123,6 +1133,25 @@ final class AudioEngine {
         }
 
         let quality = await qualitySelector.targetQuality()
+
+        // A copy kept from an earlier listen, at this quality or better: no
+        // network at all. `forceProxy` (a failed item's retry) skips it, so a
+        // damaged copy falls back to streaming.
+        if !forceProxy, let cachedURL = await PlayedSongCache.shared.lookup(
+            songID: song.id,
+            audioFile: song.audioFile,
+            audioVariants: song.audioVariants,
+            quality: quality
+        ) {
+            await OfflineMediaVault.shared.settled(cachedURL)
+            if let asset = OfflineMediaVault.shared.playableAsset(for: cachedURL) {
+                let item = AVPlayerItem(asset: asset)
+                cachedItems = cachedItems.filter { itemSongIDs[$0] != nil }
+                cachedItems.insert(ObjectIdentifier(item))
+                return item
+            }
+        }
+
         let resolved: AudioSourceResolver.ResolvedSource?
         if forceProxy {
             resolved = sourceResolver.resolveViaProxy(song: song, targetQuality: quality)
@@ -1151,6 +1180,8 @@ final class AudioEngine {
         // ever read for the current item.
         itemQualities = itemQualities.filter { itemSongIDs[$0.key] != nil }
         itemQualities[ObjectIdentifier(item)] = resolved.quality
+        itemStreams = itemStreams.filter { itemSongIDs[$0.key] != nil }
+        itemStreams[ObjectIdentifier(item)] = (resolved.url, resolved.quality, resolved.requiresAuthHeader)
         return item
     }
 
@@ -1180,6 +1211,52 @@ final class AudioEngine {
         return ids
     }
 
+    // MARK: - Played-song cache
+
+    /// Keeps the current song on the phone for replays once it has been
+    /// really listened to and the player already holds all of it. Rules
+    /// (Wi‑Fi vs mobile data, Low Data Mode) are `PlayedSongCache.shouldSave`.
+    private func maybeKeepCurrentSong() {
+        guard let item = player.currentItem else { return }
+        let identifier = ObjectIdentifier(item)
+        guard keepJudgedItem != identifier,
+              let songID = itemSongIDs[identifier],
+              let stream = itemStreams[identifier],
+              currentPosition >= PlayedSongCache.minListen,
+              item.duration.isNumeric, item.duration.seconds.isFinite
+        else { return }
+        let bufferedEnd = item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }.max() ?? 0
+        guard bufferedEnd >= item.duration.seconds - 2 else { return }
+        keepJudgedItem = identifier
+
+        let song = logicalQueue.first { $0.id == songID }
+        let audioFile = song?.audioFile
+        let audioVariants = song?.audioVariants
+        let unmetered = ConnectionHintObserver.shared.unmetered
+        let saveData = ConnectionHintObserver.shared.saveData
+        let tokenProvider = tokenProvider
+        let url = stream.url
+        let quality = stream.quality
+        let needsAuth = stream.needsAuth
+        Task {
+            let heardBefore = await PlayedSongCache.shared.noteListen(songID: songID)
+            guard PlayedSongCache.shouldSave(unmetered: unmetered, saveData: saveData, heardBefore: heardBefore) else { return }
+            var headers: [String: String] = [:]
+            if needsAuth {
+                let token = await tokenProvider.validAccessToken() ?? ""
+                headers["Authorization"] = "Bearer \(token)"
+            }
+            await PlayedSongCache.shared.save(
+                songID: songID,
+                audioFile: audioFile,
+                audioVariants: audioVariants,
+                quality: quality,
+                url: url,
+                headers: headers
+            )
+        }
+    }
+
     // MARK: - Network quality
 
     /// One reading of the player for `PlaybackStallDetector`. The track is the
@@ -1190,7 +1267,8 @@ final class AudioEngine {
         let item = player.currentItem
         let songID = item.flatMap { itemSongIDs[ObjectIdentifier($0)] }
         let track = item.flatMap { item in songID.map { "\($0)#\(ObjectIdentifier(item).hashValue)" } }
-        let isLocal = songID.map { localFileURLProvider?($0) != nil } ?? false
+        let isLocal = (songID.map { localFileURLProvider?($0) != nil } ?? false)
+            || (item.map { cachedItems.contains(ObjectIdentifier($0)) } ?? false)
         let events = stallDetector.update(
             track: track,
             isLocal: isLocal,

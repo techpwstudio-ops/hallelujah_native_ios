@@ -165,6 +165,8 @@ enum AppComposition {
                 // T46 — a signed-out user's downloaded audio must not remain
                 // accessible to whoever signs in next on a shared device.
                 Task { @MainActor in downloadEngine.deleteAll() }
+                // ...and nor must the songs they merely listened to.
+                Task { await PlayedSongCache.shared.clearAll() }
                 // T67 — a signed-out user must stop receiving realtime events
                 // scoped to their old session's rooms.
                 Task { @MainActor in realtimeConnectionManager.disconnect() }
