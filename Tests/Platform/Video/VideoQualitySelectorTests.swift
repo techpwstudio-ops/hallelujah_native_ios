@@ -30,11 +30,11 @@ struct VideoQualitySelectorTests {
         #expect(VideoQuality.p480 < .p720)
         #expect(VideoQuality.p720 < .p1080)
         #expect(VideoQuality.p1080 < .original)
-        #expect(VideoQuality.concrete == [.p480, .p720, .p1080, .original])
+        #expect(VideoQuality.concrete == [.p360, .p480, .p720, .p1080, .original])
     }
 
     @Test func rawValuesAreTheStoredForm() {
-        #expect(VideoQuality.allCases.map(\.rawValue) == ["auto", "480p", "720p", "1080p", "original"])
+        #expect(VideoQuality.allCases.map(\.rawValue) == ["auto", "360p", "480p", "720p", "1080p", "original"])
     }
 
     // MARK: Renditions
@@ -84,6 +84,28 @@ struct VideoQualitySelectorTests {
     @Test func autoOnLowBatteryOrLowPowerModeTakes480pEvenOnWifi() {
         #expect(choose(.auto, all, VideoQualityConditions(connection: .wifi, isLowBattery: true)).quality == .p480)
         #expect(choose(.auto, all, VideoQualityConditions(connection: .wifi, isLowPowerMode: true)).quality == .p480)
+    }
+
+    @Test func autoOnAWeakNetworkTakes360pEvenOnWifi() {
+        let withLow = "360p.mp4,480p.mp4,720p.mp4,1080p.mp4"
+        #expect(choose(.auto, withLow, VideoQualityConditions(connection: .wifi, isWeakNetwork: true))
+            == VideoQualityChoice(quality: .p360, variantFileName: "360p.mp4"))
+        #expect(choose(.auto, withLow, VideoQualityConditions(connection: .cellular, isWeakNetwork: true)).quality == .p360)
+    }
+
+    @Test func autoOnAWeakNetworkWithout360pTakesTheLowestRung() {
+        #expect(choose(.auto, all, VideoQualityConditions(connection: .wifi, isWeakNetwork: true)).quality == .p480)
+    }
+
+    @Test func autoOnCellularStaysAt480pWhen360pExists() {
+        #expect(choose(.auto, "360p.mp4,480p.mp4,720p.mp4", cellular).quality == .p480)
+    }
+
+    @Test func the360pRungIsReadAndChosen() {
+        #expect(VideoQualitySelector.renditions(videoVariants: "480p.mp4,360p.mp4", originalIsPlayable: false).qualities
+            == [.p360, .p480])
+        #expect(choose(.p360, "360p.mp4,480p.mp4", wifi).quality == .p360)
+        #expect(choose(.p360, "480p.mp4,720p.mp4", wifi).quality == .p480)
     }
 
     // MARK: Explicit choices

@@ -613,7 +613,7 @@ final class DownloadEngine {
         // 720p is sharp on a phone and a fraction of the original (which can be 4K); fall back to
         // whatever rung exists, and to the original only when the episode has none.
         let renditions = VideoQualitySelector.renditions(videoVariants: song.videoVariants, originalIsPlayable: true)
-        let preferred = [VideoQuality.p720, .p480, .p1080].first { renditions.variantFileNames[$0] != nil }
+        let preferred = [VideoQuality.p720, .p480, .p1080, .p360].first { renditions.variantFileNames[$0] != nil }
         let url: URL?
         if let preferred, let fileName = renditions.variantFileNames[preferred] {
             url = sourceResolver.videoURL(forKey: key, variantFileName: fileName)
