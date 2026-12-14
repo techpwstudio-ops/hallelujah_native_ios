@@ -44,7 +44,7 @@ final class RemoteHomeRepository: HomeRepository {
     }
 
     func fetchSection(type: HomeContentType, uiId: String, page: Int) async throws -> HomeSectionOutcome {
-        let response = try await client.send(.homeSection(type: type, uiId: uiId, page: page))
+        let response = try await client.sendReadSnapshot(.homeSection(type: type, uiId: uiId, page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw HomeRepositoryError.unexpectedStatus(response.statusCode)
         }
