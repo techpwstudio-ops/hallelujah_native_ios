@@ -321,6 +321,9 @@ struct AIChatConversationView: View {
     /// while it is, so a reply that finishes after the user has moved on
     /// never pulls them somewhere else.
     @State private var isOnScreen = false
+    @State private var hasLoadedMessages = false
+    @State private var wasShownBefore = false
+    @State private var scrollGeneration = 0
 
     private let uploadRepository: any UploadRepository = DependencyContainer.current.resolve()
 
@@ -357,10 +360,26 @@ struct AIChatConversationView: View {
         }
         .background(AIColors.background)
         .task {
-            await viewModel.loadMessages()
+            // `.task` runs again every time the Emet tab comes back. Loading
+            // again then wiped the transcript (a spinner, then whatever the
+            // server had, which drops a reply still streaming), so the
+            // transcript is fetched once; a later visit only retries a load
+            // that never succeeded.
+            if !hasLoadedMessages || (viewModel.messages.isEmpty && !viewModel.isBusy) {
+                await viewModel.loadMessages()
+                hasLoadedMessages = viewModel.error == nil
+            }
             await sendInitialMessageIfNeeded()
         }
         .onAppear {
+            if wasShownBefore {
+                // Back from another tab: build the transcript's scroll view
+                // afresh. The lazy stack under a bottom-anchored scroll view
+                // can come back with no rows drawn (a blank chat) until the
+                // user scrolls; a new identity lays it out again, at the bottom.
+                scrollGeneration += 1
+            }
+            wasShownBefore = true
             isOnScreen = true
             withAnimation(.easeOut(duration: 0.28)) { fadedIn = true }
         }
@@ -461,6 +480,7 @@ struct AIChatConversationView: View {
                     .readableContentWidth()
                 }
                 .defaultScrollAnchor(.bottom)
+                .id(scrollGeneration)
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(TapGesture().onEnded { aiDismissKeyboard() })
                 .onChange(of: newestMessageState) { old, new in
