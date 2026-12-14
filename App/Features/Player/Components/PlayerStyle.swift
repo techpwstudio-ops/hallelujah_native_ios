@@ -34,8 +34,9 @@ enum PlayerStyle {
     static let greyMuted = Color(red: 117.0 / 255, green: 117.0 / 255, blue: 117.0 / 255)
     /// `shadowOpacity` (`lib/theme/values.dart`).
     static let shadowOpacity: Double = 0.06
-    /// What a loading spinner sits on over the artwork, so it reads over light covers too.
-    static let loadingBackdrop = Color.black.opacity(0.45)
+    /// The shadow on the loading spinner's spokes over the artwork, so it reads over light covers
+    /// without a backing square.
+    static let loadingSpinnerShadow = Color.black.opacity(0.5)
 
     // MARK: Typography (`AppTextStyles` + per-call-site overrides)
 
@@ -64,10 +65,9 @@ enum PlayerStyle {
     static let queueRowBox: CGFloat = 44
     /// The full-screen arrows in the video's corner.
     static let videoExpandGlyphSize: CGFloat = 18
-    /// The loading spinner's backing square, its corners, and the spinner's scale inside it.
-    static let loadingBackdropSize: CGFloat = 56
-    static let loadingBackdropRadius: CGFloat = 14
+    /// The loading spinner's scale over the artwork, and the blur of its shadow.
     static let loadingSpinnerScale: CGFloat = 1.2
+    static let loadingSpinnerShadowRadius: CGFloat = 3
 }
 
 /// Press feedback of `_SeekButton`: `AnimatedScale` to 0.75, 100 ms easeOut.
