@@ -181,6 +181,13 @@ struct Song: Sendable, Equatable, Identifiable {
     /// whether this device can play it. `nil` when the backend did not say.
     var videoSource: VideoSourceInfo? = nil
 
+    /// Whether the rights owner allows saving this for offline play
+    /// (backend `docs/features/song-downloads.md`): `nil` when the server did
+    /// not say (an older backend), which keeps the Download row and leaves the
+    /// decision to `DownloadEngine.downloadAllowed(songID:)`. `var` with a
+    /// default for the same reason as `episodeTimeline`.
+    var downloadable: Bool? = nil
+
     /// Whether there is a video to switch to. Not gated on `type`, as in Flutter's `Song.hasVideo`.
     var hasVideo: Bool { !(videoFile?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) }
 
@@ -276,7 +283,8 @@ extension Song {
             episodeTimeline: episodeTimeline,
             videoFile: videoFile,
             videoVariants: videoVariants,
-            videoSource: videoSource
+            videoSource: videoSource,
+            downloadable: downloadable
         )
     }
 }
