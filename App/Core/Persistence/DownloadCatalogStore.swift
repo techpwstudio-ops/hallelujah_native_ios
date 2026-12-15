@@ -26,6 +26,29 @@ final class DownloadCatalogStore: @unchecked Sendable {
     private let catalogURL: URL
     private let fileManager = FileManager.default
 
+    /// Never fails: when Application Support can't be used (it can be
+    /// locked before the phone's first unlock, or the disk is full), the
+    /// store works out of a temporary folder for this launch instead of
+    /// crashing the app (`AppComposition` used `try!` here). Downloads made
+    /// in that state are not kept; the next normal launch reads the real
+    /// catalog again, untouched.
+    static func makeResilient(report: (any Error) -> Void = { _ in }) -> DownloadCatalogStore {
+        do {
+            return try DownloadCatalogStore()
+        } catch {
+            report(error)
+            let fallback = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Downloads-fallback", isDirectory: true)
+            try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+            return DownloadCatalogStore(directory: fallback)
+        }
+    }
+
+    private init(directory: URL) {
+        downloadsDirectory = directory
+        catalogURL = directory.appendingPathComponent("catalog.json")
+    }
+
     init() throws {
         let support = try fileManager.url(
             for: .applicationSupportDirectory,
