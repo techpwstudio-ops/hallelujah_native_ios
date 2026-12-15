@@ -1136,8 +1136,13 @@ final class AudioEngine {
 
         // A copy kept from an earlier listen, at this quality or better: no
         // network at all. `forceProxy` (a failed item's retry) skips it, so a
-        // damaged copy falls back to streaming.
-        if !forceProxy, let cachedURL = await PlayedSongCache.shared.lookup(
+        // damaged copy falls back to streaming. A song whose rights owner keeps
+        // it off downloads uses its copy only while online (it saves data);
+        // offline it would be a download by another name
+        // (backend docs/features/song-downloads.md).
+        let cacheAllowed = ReachabilityBroadcast.shared.isOnline
+            || !(song.downloadable == false || DownloadPermissionStore.shared.isBlocked(songID: song.id))
+        if !forceProxy, cacheAllowed, let cachedURL = await PlayedSongCache.shared.lookup(
             songID: song.id,
             audioFile: song.audioFile,
             audioVariants: song.audioVariants,
