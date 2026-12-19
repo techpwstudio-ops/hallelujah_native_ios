@@ -1397,7 +1397,13 @@ final class AudioEngine {
             retriedLighter.insert(song.id)
             let loadedAt = itemQualities[identifier]
             NetworkQualityMonitor.shared.recordStall(playing: loadedAt)
-            if let lighter = await makePlayerItem(for: song),
+            // `freshLink`: skip the links saved with the song and ask the
+            // server. A song saved before the lite backfill carries no lite
+            // link, so its list would hand back the same low file that just
+            // timed out (seen in the Flutter app 2026-12-18: "Baruch Haba"
+            // has lite in admin, the retry replayed low). The play-time link
+            // comes from the server's current variants.
+            if let lighter = await makePlayerItem(for: song, freshLink: true),
                let lighterQuality = itemQualities[ObjectIdentifier(lighter)],
                loadedAt.map({ lighterQuality < $0 }) ?? false,
                let stillCurrent = player.currentItem, ObjectIdentifier(stillCurrent) == identifier {
