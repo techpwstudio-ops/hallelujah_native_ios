@@ -191,17 +191,26 @@ final class SubscriptionPlansViewModel {
         /// RAZORPAY/`showCancelPlanSheet`: confirm in-app, then
         /// `cancelSubscription()`.
         case showCancelSheet
-        /// The GOOGLE branch — no Play Store link on this build.
-        case unsupported
+        /// Paid through Google Play (on an Android phone). Neither this app
+        /// nor our server can cancel it: only Google can. Say so and offer
+        /// Play's subscriptions page in Safari. This used to be a Cancel Plan
+        /// button that did nothing at all when tapped.
+        case explainGooglePlay(URL)
     }
 
-    var cancelAction: CancelAction {
-        switch subscription?.providerName?.uppercased() {
-        case "APPLE": .openManageSubscriptions(Self.appleManageSubscriptionURL)
-        case "GOOGLE": .unsupported
+    static let googleManageSubscriptionURL = URL(string: "https://play.google.com/store/account/subscriptions")!
+
+    /// Where "Cancel Plan" sends the user, by the rail they PAID with — not
+    /// the device they are on.
+    static func cancelAction(forProvider provider: String?) -> CancelAction {
+        switch provider?.trimmingCharacters(in: .whitespaces).uppercased() {
+        case "APPLE": .openManageSubscriptions(appleManageSubscriptionURL)
+        case "GOOGLE": .explainGooglePlay(googleManageSubscriptionURL)
         default: .showCancelSheet
         }
     }
+
+    var cancelAction: CancelAction { Self.cancelAction(forProvider: subscription?.providerName) }
 
     /// `PaymentService.cancel` — `true` once the server accepted it.
     func cancelSubscription() async -> Bool {

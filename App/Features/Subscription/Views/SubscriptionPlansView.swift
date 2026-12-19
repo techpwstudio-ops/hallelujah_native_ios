@@ -22,6 +22,8 @@ struct SubscriptionPlansView: View {
     /// next return to `.active` is the user coming back from it.
     @State private var storeReturnPending = false
     @State private var cancelInFlight = false
+    /// "Cancel Plan" on a plan paid through Google Play.
+    @State private var googlePlayCancelURL: URL?
     @Environment(\.scenePhase) private var scenePhase
 
     /// `showCancelPlanSheet` → `showConfirmCancelSheet` → `showCancelledSheet`.
@@ -42,6 +44,19 @@ struct SubscriptionPlansView: View {
                 cancelSheet(step)
             }
             .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
+            .alert(
+                "Subscribed with Google Play",
+                isPresented: Binding(
+                    get: { googlePlayCancelURL != nil },
+                    set: { if !$0 { googlePlayCancelURL = nil } }
+                ),
+                presenting: googlePlayCancelURL
+            ) { url in
+                Button("Open Google Play") { openStoreManage(url, intent: "cancel") }
+                Button("OK", role: .cancel) {}
+            } message: { _ in
+                Text("You pay for this plan through Google Play, so only Google Play can cancel it. On your Android phone open Play Store, tap your profile, then Payments & subscriptions › Subscriptions. Or sign in at play.google.com with the same Google account. You keep Premium until the end of the period you paid for.")
+            }
             .onChange(of: showManageSubscriptions) { wasShowing, isShowing in
                 if wasShowing && !isShowing { Task { await handleStoreReturn() } }
             }
@@ -227,8 +242,8 @@ struct SubscriptionPlansView: View {
                 openStoreManage(url, intent: "cancel")
             case .showCancelSheet:
                 cancelStep = .ask
-            case .unsupported:
-                break
+            case let .explainGooglePlay(url):
+                googlePlayCancelURL = url
             }
         } label: {
             Text("Cancel Plan")
