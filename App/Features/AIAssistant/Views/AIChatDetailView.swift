@@ -73,7 +73,7 @@ struct AIChatDetailView: View {
                     coordinator.pop()
                 } label: {
                     Image(systemName: "clock.arrow.circlepath")
-                        .font(.system(size: 20))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(Color.white)
                 }
                 .accessibilityLabel("History")
