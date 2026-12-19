@@ -87,6 +87,19 @@ final class SubscriptionPlansViewModel {
     func selectPlan(_ plan: SubscriptionPlan) {
         guard selectedPlanID != plan.id else { return }
         selectedPlanID = plan.id
+        SubscriptionFunnelTracker.shared.track(.planSelected, plan: .init(plan))
+    }
+
+    // MARK: - Funnel events (`SubscriptionFunnelTracker`)
+
+    /// The screen appeared: one funnel per visit. The plan list may not have
+    /// loaded yet, so `paywall_viewed` carries no plan.
+    func paywallAppeared() {
+        SubscriptionFunnelTracker.shared.paywallOpened()
+    }
+
+    func paywallDisappeared() {
+        SubscriptionFunnelTracker.shared.paywallClosed()
     }
 
     // MARK: - Derived state — pure, mirrors `plans_screen.dart`'s build-time derivations

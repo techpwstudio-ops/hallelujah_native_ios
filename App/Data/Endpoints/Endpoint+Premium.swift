@@ -36,4 +36,9 @@ extension Endpoint {
     /// 204. Audit trail only: the App Store, not our API, does the cancel /
     /// upgrade, so this tap is the server's only trace of it from the app.
     static let manageSubscriptionOpened = Endpoint.post("/premium/subscription/manage-opened")
+
+    /// Client-side subscription funnel steps (`SubscriptionFunnelTracker`) —
+    /// `POST /premium/subscription/events`, body `{events: [...]}`, 1-20 per
+    /// call; always 202 for anything parseable. Best effort.
+    static let subscriptionEvents = Endpoint.post("/premium/subscription/events")
 }

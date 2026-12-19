@@ -37,6 +37,8 @@ struct SubscriptionPlansView: View {
             .parityScaffold()
             .parityNavTitle { PlansAppBarTitle() }
             .task { await viewModel.load() }
+            .onAppear { viewModel.paywallAppeared() }
+            .onDisappear { viewModel.paywallDisappeared() }
             .parityFitSheet(isPresented: $showSuccessSheet, dismissible: false) {
                 SubscribedSuccessSheet { showSuccessSheet = false }
             }
