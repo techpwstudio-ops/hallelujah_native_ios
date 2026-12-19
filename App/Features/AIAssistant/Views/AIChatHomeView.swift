@@ -126,7 +126,7 @@ struct AIChatHomeView: View {
             GlassIconButton(
                 systemName: "clock.arrow.circlepath",
                 size: 44,
-                iconSize: 20,
+                iconSize: 17,
                 accessibilityLabel: "History"
             ) {
                 coordinator.push(.aiHistory)
@@ -139,8 +139,9 @@ struct AIChatHomeView: View {
                     resetToEmptyState()
                 } label: {
                     HStack(spacing: 4) {
+                        // Same 17pt semibold as the History glyph beside it.
                         Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Color.white)
                         Text("New Chat")
                             .font(AIColors.font(13))

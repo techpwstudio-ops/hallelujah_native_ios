@@ -216,6 +216,21 @@ private struct AIActionRow: View {
         }
     }
 
+    /// One size and one tint for every action under a reply. They were three
+    /// different SF Symbol stand-ins: copy and speaker 18pt white, share 16pt
+    /// grey, so the row read as two sizes and two colours. Now all three are
+    /// the brand SVGs the rest of the app uses, at the same box and colour.
+    private static let actionIconSize: CGFloat = 22
+
+    private func actionIcon(_ asset: String) -> some View {
+        Image(asset)
+            .resizable()
+            .scaledToFit()
+            .frame(width: Self.actionIconSize, height: Self.actionIconSize)
+            .foregroundStyle(AIColors.white70)
+            .contentShape(Rectangle())
+    }
+
     var body: some View {
         let hasContent = !(message.content ?? "").isEmpty
         let isActive = speaker.isActive(for: message.id)
@@ -226,11 +241,7 @@ private struct AIActionRow: View {
             Button {
                 copy(message.content)
             } label: {
-                // `assets/icons/copy.svg` stand-in.
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 24, height: 24)
+                actionIcon("copy")
             }
             .buttonStyle(.plain)
             .disabled(!hasContent)
@@ -243,16 +254,12 @@ private struct AIActionRow: View {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .tint(AIColors.white54)
-                    .frame(width: Dimens.spacing20, height: Dimens.spacing20)
+                    .frame(width: Self.actionIconSize, height: Self.actionIconSize)
             } else {
                 Button {
                     speaker.play(messageID: message.id, content: message.content, language: message.language)
                 } label: {
-                    // `assets/icons/play_loud.svg` stand-in.
-                    Image(systemName: "speaker.wave.2")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 24, height: 24)
+                    actionIcon("play_loud")
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasContent)
@@ -260,11 +267,7 @@ private struct AIActionRow: View {
 
             if let content = message.content, !content.isEmpty {
                 Button { share(content) } label: {
-                    // `assets/icons/share.svg` stand-in, tinted `hintColor`.
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16))
-                        .foregroundStyle(AIColors.hint)
-                        .frame(width: 22, height: 22)
+                    actionIcon("share")
                         .opacity(isPreparingShare ? 0.4 : 1)
                 }
                 .buttonStyle(.plain)

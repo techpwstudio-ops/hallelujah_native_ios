@@ -155,6 +155,7 @@ final class DownloadEngine {
 
         Task { [weak self] in
             await self?.reconcileWithExistingTasks()
+            await self?.removeNoLongerAllowed()
         }
     }
 
@@ -438,7 +439,7 @@ final class DownloadEngine {
             return
         }
 
-        var request = URLRequest(url: resolved.url)
+        var request = URLRequest(url: Self.markedForDownload(resolved.url))
         request.allowsCellularAccess = Self.allowsCellularDownloads()
         if resolved.requiresAuthHeader {
             // Tier-2 proxy only (tier-1 presigned CloudFront never needs
@@ -622,7 +623,7 @@ final class DownloadEngine {
         }
         guard let url else { return }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: Self.markedForDownload(url))
         request.allowsCellularAccess = Self.allowsCellularDownloads()
         let token = await tokenProvider.validAccessToken() ?? ""
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -820,6 +821,77 @@ final class DownloadEngine {
         }
         lastPersistedProgressAt[songID] = now
         persist()
+    }
+
+    // MARK: - Song downloads (backend docs/features/song-downloads.md)
+
+    private static let permissionCheckKey = "download_permission_check_at"
+    private static let permissionCheckEvery: TimeInterval = 6 * 3600
+
+    /// Asks the server right before a download. `false` only on a clear "no";
+    /// a network error or an older server (no such route) answers `true` and
+    /// leaves the decision to the proxy, which refuses `purpose=download`.
+    func downloadAllowed(songID: String) async -> Bool {
+        guard let response = try? await client.send(.songDownloadAccess(songId: songID), silent: true) else { return true }
+        if response.statusCode == 403 {
+            DownloadPermissionStore.shared.note(songID: songID, downloadable: false)
+            return false
+        }
+        guard response.statusCode == 200,
+              let object = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
+              let data = object["data"] as? [String: Any],
+              let allowed = data["downloadable"] as? Bool else { return true }
+        DownloadPermissionStore.shared.note(songID: songID, downloadable: allowed)
+        return allowed
+    }
+
+    /// Removes downloads whose rights owner has since turned downloads off.
+    /// At most every six hours, only online, and nothing is removed when the
+    /// server cannot answer: a download is never deleted on a guess.
+    func removeNoLongerAllowed(force: Bool = false) async {
+        let defaults = UserDefaults.standard
+        let last = defaults.double(forKey: Self.permissionCheckKey)
+        let now = Date().timeIntervalSince1970
+        guard force || now - last >= Self.permissionCheckEvery else { return }
+        guard ReachabilityBroadcast.shared.isOnline else { return }
+        let ids = Array(tasks.keys)
+        guard !ids.isEmpty else { return }
+        defaults.set(now, forKey: Self.permissionCheckKey)
+
+        var blocked: [String] = []
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let chunk = Array(ids[start..<min(start + 500, ids.count)])
+            guard let body = try? JSONSerialization.data(withJSONObject: ["songIds": chunk]),
+                  let response = try? await client.send(.songsDownloadAccess, body: body, silent: true),
+                  response.statusCode == 200,
+                  let object = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
+                  let data = object["data"] as? [String: Any] else { return }
+            for id in data["blocked"] as? [String] ?? [] {
+                DownloadPermissionStore.shared.note(songID: id, downloadable: false)
+                blocked.append(id)
+            }
+            for id in data["downloadable"] as? [String] ?? [] {
+                DownloadPermissionStore.shared.note(songID: id, downloadable: true)
+            }
+        }
+        guard !blocked.isEmpty else { return }
+        for id in blocked { cancel(songID: id) }
+        CarIntegrationNotifier.downloadsChanged()
+        logger.info("removed \(blocked.count) download(s) the rights owner no longer allows")
+        ToastCenter.shared.show(String(localized: "Some downloads were removed. Their owners no longer allow offline listening."))
+    }
+
+    /// The proxy refuses `purpose=download` for a song that may not be
+    /// downloaded; streaming the same file is untouched. Only proxy links get
+    /// it: a presigned CDN link has no server in front of it to ask.
+    nonisolated static func markedForDownload(_ url: URL) -> URL {
+        guard url.absoluteString.contains("/proxy?"),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = components.queryItems ?? []
+        guard !items.contains(where: { $0.name == "purpose" }) else { return url }
+        items.append(URLQueryItem(name: "purpose", value: "download"))
+        components.queryItems = items
+        return components.url ?? url
     }
 
     // MARK: - Analytics (requirement #7)
@@ -1105,4 +1177,12 @@ extension Endpoint {
     static func songDownloadTracked(songId: String) -> Endpoint {
         .get("/song/\(songId)/download")
     }
+
+    /// `GET /api/song/:id/download-access` -> `{ data: { downloadable } }`.
+    static func songDownloadAccess(songId: String) -> Endpoint {
+        .get("/song/\(songId)/download-access")
+    }
+
+    /// `POST /api/song/download-access { songIds }` -> `{ data: { downloadable, blocked, unknown } }`.
+    static let songsDownloadAccess = Endpoint.post("/song/download-access")
 }

@@ -14,6 +14,25 @@ final class DiskCache: @unchecked Sendable {
     private let directory: URL
     private let fileManager = FileManager.default
 
+    /// Never fails: falls back to a folder under the temporary directory
+    /// when `Caches` can't be used, instead of crashing the app at launch
+    /// (`AppComposition` used `try!` here). It is a cache either way.
+    static func makeResilient(directoryName: String, report: (any Error) -> Void = { _ in }) -> DiskCache {
+        do {
+            return try DiskCache(directoryName: directoryName)
+        } catch {
+            report(error)
+            let fallback = FileManager.default.temporaryDirectory
+                .appendingPathComponent(directoryName, isDirectory: true)
+            try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+            return DiskCache(directory: fallback)
+        }
+    }
+
+    private init(directory: URL) {
+        self.directory = directory
+    }
+
     init(directoryName: String) throws {
         let caches = try fileManager.url(
             for: .cachesDirectory,

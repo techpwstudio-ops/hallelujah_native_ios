@@ -26,7 +26,6 @@ struct AppShellView: View {
     // latter's zoom transition can originate from the former's exact frame.
     @Namespace private var playerTransitionNamespace
 
-    @Environment(\.appTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
 
     /// Set on `.background`, consumed on the next `.active`.
@@ -57,7 +56,7 @@ struct AppShellView: View {
                     Label {
                         Text(tab.titleKey)
                     } icon: {
-                        theme.icon(tab.icon, size: 28)
+                        Image(tab.tabBarAssetName)
                     }
                 }
                 .tag(tab)

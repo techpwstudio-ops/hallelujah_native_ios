@@ -179,6 +179,10 @@ final class AudioEngine {
     /// Songs whose signed CDN link was refused and already retried once with
     /// a fresh link; the next failure goes to the proxy as before.
     private var retriedWithFreshLink: Set<String> = []
+    /// Songs whose stream timed out and were already retried once at a
+    /// lighter rung; the next failure takes the existing fresh-link / proxy
+    /// ladder.
+    private var retriedLighter: Set<String> = []
 
     /// The same-song item `reloadSourcesAtCurrentPosition` swapped in —
     /// `topUpWindow` must not read that swap as an advance (no
@@ -293,6 +297,7 @@ final class AudioEngine {
         logicalIndex = index
         retriedViaProxy.removeAll()
         retriedWithFreshLink.removeAll()
+        retriedLighter.removeAll()
         unresolvableSongIDs.removeAll()
         await loadCurrentAndAheadItems(startPosition: startPosition)
         if cancelledStartGeneration == generation {
@@ -551,6 +556,7 @@ final class AudioEngine {
         else { return }
         retriedViaProxy.remove(song.id)
         retriedWithFreshLink.remove(song.id)
+        retriedLighter.remove(song.id)
         // Nothing left in the player (the queue ran out on this song):
         // play it again from the top rather than seek to its very end.
         if player.currentItem == nil { currentPosition = 0 }
@@ -1136,8 +1142,13 @@ final class AudioEngine {
 
         // A copy kept from an earlier listen, at this quality or better: no
         // network at all. `forceProxy` (a failed item's retry) skips it, so a
-        // damaged copy falls back to streaming.
-        if !forceProxy, let cachedURL = await PlayedSongCache.shared.lookup(
+        // damaged copy falls back to streaming. A song whose rights owner keeps
+        // it off downloads uses its copy only while online (it saves data);
+        // offline it would be a download by another name
+        // (backend docs/features/song-downloads.md).
+        let cacheAllowed = ReachabilityBroadcast.shared.isOnline
+            || !(song.downloadable == false || DownloadPermissionStore.shared.isBlocked(songID: song.id))
+        if !forceProxy, cacheAllowed, let cachedURL = await PlayedSongCache.shared.lookup(
             songID: song.id,
             audioFile: song.audioFile,
             audioVariants: song.audioVariants,
@@ -1375,6 +1386,40 @@ final class AudioEngine {
               let song = logicalQueue.first(where: { $0.id == songID })
         else { return }
 
+        // The network did not deliver in time (NSURLErrorTimedOut, -1001):
+        // that is evidence the rung is too heavy for this line, not that the
+        // link is bad. Retrying the same file (fresh link, then proxy) asks
+        // the same weak line for the same bytes; the Flutter app did exactly
+        // that on device (2026-12-17). Record it as a stall, so the cap drops
+        // one rung below what was loading, and retry once at that rung when a
+        // lighter file really exists.
+        if Self.isTimeout(currentItem), !retriedLighter.contains(song.id) {
+            retriedLighter.insert(song.id)
+            let loadedAt = itemQualities[identifier]
+            NetworkQualityMonitor.shared.recordStall(playing: loadedAt)
+            // `freshLink`: skip the links saved with the song and ask the
+            // server. A song saved before the lite backfill carries no lite
+            // link, so its list would hand back the same low file that just
+            // timed out (seen in the Flutter app 2026-12-18: "Baruch Haba"
+            // has lite in admin, the retry replayed low). The play-time link
+            // comes from the server's current variants.
+            if let lighter = await makePlayerItem(for: song, freshLink: true),
+               let lighterQuality = itemQualities[ObjectIdentifier(lighter)],
+               loadedAt.map({ lighterQuality < $0 }) ?? false,
+               let stillCurrent = player.currentItem, ObjectIdentifier(stillCurrent) == identifier {
+                logger.warning("song \(song.id) timed out at \(loadedAt?.rawValue ?? "?"); retrying at \(lighterQuality.rawValue)")
+                itemSongIDs[ObjectIdentifier(lighter)] = song.id
+                let wasPlaying = status == .playing || status == .loading
+                let position = currentPosition
+                reloadedItem = lighter
+                player.replaceCurrentItem(with: lighter)
+                if position > 1 { seekSynchronously(to: position) }
+                if wasPlaying { activateSessionAndPlay() }
+                return
+            }
+            logger.warning("song \(song.id) timed out at \(loadedAt?.rawValue ?? "?"); nothing lighter to load")
+        }
+
         // A signed CDN link refused (lapsed after a long pause, or signed by
         // a CDN key since rotated): one retry with a FRESH play-time link,
         // still straight from the CDN, before the proxy fallback below.
@@ -1437,6 +1482,22 @@ final class AudioEngine {
         if wasPlaying {
             activateSessionAndPlay()
         }
+    }
+
+    /// The item stopped because the network did not deliver in time.
+    nonisolated static func isTimeout(_ item: AVPlayerItem) -> Bool {
+        if let error = item.error as NSError?, isTimeout(error) { return true }
+        return item.errorLog()?.events.contains { $0.errorStatusCode == NSURLErrorTimedOut } ?? false
+    }
+
+    /// `NSURLErrorTimedOut`, directly or as the underlying error AVFoundation
+    /// wraps it in.
+    nonisolated static func isTimeout(_ error: NSError) -> Bool {
+        if error.domain == NSURLErrorDomain, error.code == NSURLErrorTimedOut { return true }
+        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return isTimeout(underlying)
+        }
+        return false
     }
 
     /// Why an item stopped, for the log: its error and the last HTTP status
