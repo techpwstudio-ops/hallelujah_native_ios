@@ -1,3 +1,5 @@
+import Foundation
+
 /// Ports the Apple/StoreKit rail of `PaymentService`/`IAPService`
 /// (`lib/services/payment_service.dart`, `lib/services/IAPService.dart`)
 /// against the real `/premium/*` backend contract

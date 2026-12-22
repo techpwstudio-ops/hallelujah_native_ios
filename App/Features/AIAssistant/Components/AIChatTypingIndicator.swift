@@ -27,14 +27,15 @@ struct AIChatTypingIndicator: View {
 
 /// The logo + typing bubble shown while the AI is streaming and no tokens have
 /// arrived yet. Ports `AiThinkingBubble`.
+///
+/// Laid out like the reply row it turns into (`AssistantBubble`: logo box, 10pt
+/// gap, content column, top-aligned, no extra padding): with its own logo size
+/// and insets the logo jumped and shrank the instant the first token arrived.
 struct AIChatThinkingBubble: View {
     var body: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Image("AppLogo")
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: 28, height: 28)
-                .clipShape(Circle())
+        HStack(alignment: .top, spacing: 0) {
+            AIAssistantAvatar()
+            Spacer().frame(width: 10)
 
             AIChatTypingIndicator()
                 .padding(.horizontal, 14)
@@ -51,7 +52,5 @@ struct AIChatThinkingBubble: View {
                 }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
     }
 }

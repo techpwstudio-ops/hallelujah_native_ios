@@ -420,17 +420,23 @@ struct AIChatConversationView: View {
     /// one placeholder row inserted up front and then filled in delta by
     /// delta, so the count never moves while the text grows past the fold.
     private struct NewestMessageState: Equatable {
+        /// The row's list key, not the server id: the finished reply keeps the
+        /// streamed row's key, so its arrival counts as growth, not a new row.
         let id: String?
         let contentSize: Int
         let toolCount: Int
+        /// Flips when the reply ends: the cursor goes and the Copy / Speak /
+        /// Share row arrives, which grows the row with nothing else here changed.
+        let isStreaming: Bool
     }
 
     private var newestMessageState: NewestMessageState {
         let newest = viewModel.messages.first
         return NewestMessageState(
-            id: newest?.id,
+            id: newest?.listID,
             contentSize: newest?.content?.utf8.count ?? 0,
-            toolCount: newest?.toolData?.count ?? 0
+            toolCount: newest?.toolData?.count ?? 0,
+            isStreaming: newest?.isStreaming ?? false
         )
     }
 
@@ -454,14 +460,19 @@ struct AIChatConversationView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(16)
                         }
-                        ForEach(Array(orderedMessages.enumerated()), id: \.element.id) { index, message in
+                        // Listed by `listID`: a streamed reply keeps its row when
+                        // the server's finished message replaces the placeholder.
+                        ForEach(Array(orderedMessages.enumerated()), id: \.element.listID) { index, message in
                             AIChatMessageBubble(
                                 message: message,
                                 onRetry: viewModel.canRetry(messageID: message.id)
                                     ? { messageID in Task { await viewModel.retry(messageID: messageID) } }
                                     : nil
                             )
-                            .id(message.id)
+                            // Rows that didn't change skip their body while a
+                            // reply streams in (see `AIChatMessageBubble ==`).
+                            .equatable()
+                            .id(message.listID)
                             .onAppear {
                                 guard index <= 1, viewModel.hasMore, !viewModel.isLoadingMore else { return }
                                 Task { await viewModel.loadMore() }
@@ -493,8 +504,9 @@ struct AIChatConversationView: View {
                             proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                         }
                     } else {
-                        // Mid-stream growth: no animation, so a burst of
-                        // deltas doesn't queue up competing scroll animations.
+                        // Growth in place (a delta, or the reply ending): no
+                        // animation, so a burst of deltas doesn't queue up
+                        // competing scroll animations.
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }
