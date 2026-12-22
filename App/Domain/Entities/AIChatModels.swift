@@ -67,6 +67,17 @@ struct AIMessage: Identifiable, Sendable, Equatable {
     var isStreaming: Bool
     var isError: Bool
     var language: String?
+    /// The key the transcript lists this row under when it has to outlive
+    /// `id`. A reply is inserted under a placeholder id and, when it ends, the
+    /// server's finished message (a different `id`) takes its place. Listed by
+    /// `id`, that swap tears the row down and builds it again — a flash, and a
+    /// scroll jump — so the finished message inherits the placeholder's key and
+    /// the row is updated in place. `nil` means the row is listed by `id`.
+    var rowKey: String? = nil
+
+    /// What the transcript's `ForEach` / `.id` use. `id` stays the server's
+    /// own id, which sharing, read-aloud and retry still need.
+    var listID: String { rowKey ?? id }
 }
 
 extension AIMessage {

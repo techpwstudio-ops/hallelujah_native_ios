@@ -194,13 +194,18 @@ final class AIChatViewModel {
         isSending = true
         do {
             let result = try await repository.sendMessage(conversationID: conversationID, payload: payload)
-            if !messages.isEmpty {
+            // The confirmed echo takes the local row's place under the local
+            // row's key, so the user's bubble (and its image) isn't rebuilt
+            // the moment the reply lands.
+            var userEcho = result.userMessage
+            if let local = messages.first {
+                userEcho.rowKey = local.listID
                 messages.removeFirst()
             }
             // Newest-first: insert the confirmed user echo first, then the
             // AI reply, so the AI reply ends up at index 0 — the newest,
             // topmost row — once both are confirmed.
-            messages.insert(result.userMessage, at: 0)
+            messages.insert(userEcho, at: 0)
             messages.insert(result.aiMessage, at: 0)
             isSending = false
             if payload.appActions {
@@ -225,21 +230,32 @@ final class AIChatViewModel {
     // future voice feature will likely need an outcome signal added here.
 
     private func sendStream(payload: AISendPayload) async {
-        let placeholder = AIMessage.streamingPlaceholder()
+        // A fresh id per reply: a stopped reply keeps its row (and its id), and
+        // the next reply's placeholder under the same fixed id put two rows
+        // with one id in the transcript's `ForEach`.
+        let placeholder = AIMessage.streamingPlaceholder(
+            id: "\(AIMessage.streamingPlaceholderID)-\(UUID().uuidString)"
+        )
         messages.insert(placeholder, at: 0)
         isStreaming = true
 
         let task = Task {
-            var buffer = ""
+            // Shows the reply at a readable pace instead of per network chunk;
+            // see `AIReplyPacer`.
+            let pacer = AIReplyPacer { [weak self] shown in
+                self?.applyDelta(placeholderID: placeholder.id, raw: shown)
+            }
+            defer { pacer.stop() }
             do {
                 let stream = streamingClient.streamMessage(conversationID: conversationID, payload: payload)
                 for try await event in stream {
                     switch event {
                     case .delta(let text):
-                        buffer += text
-                        let parsed = AIMessage.parseRawContent(raw: buffer)
-                        applyDelta(placeholderID: placeholder.id, content: parsed.content, toolData: parsed.toolData)
+                        pacer.append(text)
                     case .done(let finalMessage):
+                        // What has already arrived finishes showing at the same
+                        // pace, then the server's finished message takes over.
+                        await pacer.drain()
                         finalizeStream(placeholderID: placeholder.id, with: finalMessage)
                         if payload.appActions {
                             pendingAutoOpen = EmetAppAction.autoOpenAction(in: finalMessage.toolData)
@@ -255,13 +271,14 @@ final class AIChatViewModel {
                 }
                 // Stream ended without a terminal event at all — defensive
                 // backstop so the placeholder doesn't spin forever.
+                pacer.flush()
                 finalizeStreamPartial(placeholderID: placeholder.id)
             } catch {
                 if Task.isCancelled {
                     // `cancelStream()` was called: the underlying network
-                    // call throws once its task is cancelled. Keep whatever
-                    // partial content already landed on the placeholder via
-                    // `applyDelta` rather than discarding it.
+                    // call throws once its task is cancelled. Show everything
+                    // already received, then keep it as a partial reply.
+                    pacer.flush()
                     finalizeStreamPartial(placeholderID: placeholder.id)
                 } else {
                     logger.warning("stream message in conversation \(conversationID) failed: \(error)")
@@ -277,21 +294,25 @@ final class AIChatViewModel {
         await task.value
     }
 
-    /// Re-parses the growing raw buffer on every delta through the same
-    /// shared `AIMessage.parseRawContent(raw:)` the DTO decode path uses,
-    /// then mutates the placeholder row in place by id — no `copyWith`.
-    private func applyDelta(placeholderID: String, content: String?, toolData: [AIToolResult]?) {
+    /// Re-parses the shown part of the raw reply through the same shared
+    /// `AIMessage.parseRawContent(raw:)` the DTO decode path uses, then
+    /// mutates the placeholder row in place by id — no `copyWith`.
+    private func applyDelta(placeholderID: String, raw: String) {
         guard let index = messages.firstIndex(where: { $0.id == placeholderID }) else { return }
-        messages[index].content = content
-        messages[index].toolData = toolData
+        let parsed = AIMessage.parseRawContent(raw: raw)
+        messages[index].content = parsed.content
+        messages[index].toolData = parsed.toolData
     }
 
     /// `.done`/`.cancelled` both carry the server's own finalized message
     /// (a real id, `isStreaming` already `false` off `AIMessageDTO.toDomain()`)
-    /// — this just swaps it in for the placeholder.
+    /// — this just swaps it in for the placeholder, under the placeholder's
+    /// row key: the transcript sees the same row finish, not one row leave
+    /// and another arrive.
     private func finalizeStream(placeholderID: String, with finalMessage: AIMessage) {
         var message = finalMessage
         message.isStreaming = false
+        message.rowKey = messages.first(where: { $0.id == placeholderID })?.listID ?? placeholderID
         replacePlaceholder(id: placeholderID, with: message)
         isStreaming = false
     }
@@ -334,5 +355,73 @@ final class AIChatViewModel {
             return
         }
         messages[index] = message
+    }
+}
+
+// MARK: - Reply pacing
+
+/// Shows a streamed reply at a readable pace instead of as fast as the network
+/// delivers it. Each delta lands in `pending`; a ~30 Hz tick moves a few
+/// characters into `shown` and calls `onShow` with the whole shown text. The
+/// pace stays near `charsPerTick` a tick (about 90 characters a second) and only
+/// quickens once the reply is more than `lagLimit` characters behind the
+/// network, so a long reply never trails the stream by more than about two
+/// seconds.
+@MainActor
+private final class AIReplyPacer {
+    private static let tickInterval: Duration = .milliseconds(33)
+    private static let charsPerTick = 3
+    private static let lagLimit = 180
+    private static let catchUpDivisor = 10
+
+    private var pending = ""
+    private var shown = ""
+    private var ticker: Task<Void, Never>?
+    private let onShow: (String) -> Void
+
+    init(onShow: @escaping (String) -> Void) {
+        self.onShow = onShow
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: AIReplyPacer.tickInterval)
+                guard let self else { return }
+                self.tick()
+            }
+        }
+    }
+
+    /// Queues text that just arrived from the stream.
+    func append(_ text: String) {
+        pending += text
+    }
+
+    /// Waits until everything received so far has been shown.
+    func drain() async {
+        while !pending.isEmpty && !Task.isCancelled {
+            try? await Task.sleep(for: AIReplyPacer.tickInterval)
+        }
+    }
+
+    /// Shows everything received so far at once.
+    func flush() {
+        guard !pending.isEmpty else { return }
+        shown += pending
+        pending = ""
+        onShow(shown)
+    }
+
+    func stop() {
+        ticker?.cancel()
+        ticker = nil
+    }
+
+    private func tick() {
+        let backlog = pending.count
+        guard backlog > 0 else { return }
+        let overflow = max(0, backlog - Self.lagLimit)
+        let count = min(backlog, Self.charsPerTick + overflow / Self.catchUpDivisor)
+        shown += pending.prefix(count)
+        pending.removeFirst(count)
+        onShow(shown)
     }
 }

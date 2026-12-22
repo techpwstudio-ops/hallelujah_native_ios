@@ -39,6 +39,20 @@ struct AIChatMessageBubble: View {
     }
 }
 
+extension AIChatMessageBubble: @MainActor Equatable {
+    /// The retry closure is rebuilt on every transcript update and closures
+    /// can't be compared, so SwiftUI re-ran every visible row's body — the
+    /// markdown parse, the read-aloud script scan — on every streamed token,
+    /// not just the row that was growing. Comparing the message (and whether a
+    /// closure is there at all; the closures themselves capture nothing that
+    /// changes) lets the other rows keep their last render.
+    static func == (lhs: AIChatMessageBubble, rhs: AIChatMessageBubble) -> Bool {
+        lhs.message == rhs.message
+            && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+            && (lhs.onCopy == nil) == (rhs.onCopy == nil)
+    }
+}
+
 // MARK: - User
 
 private struct UserBubble: View {
@@ -128,6 +142,20 @@ private struct BubbleTail: Shape {
 
 // MARK: - Assistant
 
+/// The assistant's logo with its 8pt inset. Shared by the reply row and the
+/// thinking row (`AIChatThinkingBubble`) so the logo doesn't shift or resize
+/// when the first token swaps one for the other.
+struct AIAssistantAvatar: View {
+    var body: some View {
+        Image("AppLogo")
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .frame(width: Dimens.iconSize, height: Dimens.iconSize)
+            .clipShape(Circle())
+            .padding(8)
+    }
+}
+
 private struct AssistantBubble: View {
     let message: AIMessage
     let onRetry: ((String) -> Void)?
@@ -135,12 +163,7 @@ private struct AssistantBubble: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            Image("AppLogo")
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: Dimens.iconSize, height: Dimens.iconSize)
-                .clipShape(Circle())
-                .padding(8)
+            AIAssistantAvatar()
             Spacer().frame(width: 10)
 
             VStack(alignment: .leading, spacing: 0) {
