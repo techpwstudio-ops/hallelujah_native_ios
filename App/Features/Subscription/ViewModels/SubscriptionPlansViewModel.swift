@@ -229,10 +229,12 @@ final class SubscriptionPlansViewModel {
     func cancelSubscription() async -> Bool {
         errorMessage = nil
         do {
-            if let membership = try await subscriptionRepository.cancelSubscription() {
-                await membershipStore.setMembership(membership)
-                self.membership = membership
-            }
+            // A 200 with no membership means the cancel ended Premium now (a
+            // Razorpay free trial): clear it, or the app keeps acting premium
+            // until the next /users/me. It used to be skipped when nil.
+            let membership = try await subscriptionRepository.cancelSubscription()
+            await membershipStore.setMembership(membership)
+            self.membership = membership
             return true
         } catch {
             errorMessage = Self.message(for: error)

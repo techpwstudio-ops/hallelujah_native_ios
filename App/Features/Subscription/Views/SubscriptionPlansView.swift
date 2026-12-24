@@ -22,6 +22,9 @@ struct SubscriptionPlansView: View {
     /// next return to `.active` is the user coming back from it.
     @State private var storeReturnPending = false
     @State private var cancelInFlight = false
+    /// The in-app cancel just ended a Razorpay free trial (captured before the
+    /// call: afterwards there is no subscription left to ask).
+    @State private var cancelEndedTrial = false
     /// "Cancel Plan" on a plan paid through Google Play.
     @State private var googlePlayCancelURL: URL?
     @Environment(\.scenePhase) private var scenePhase
@@ -87,7 +90,9 @@ struct SubscriptionPlansView: View {
 
     private func handleStoreReturn() async {
         switch await viewModel.checkAfterStore() {
-        case .cancelled: cancelStep = .done
+        case .cancelled:
+            cancelEndedTrial = false
+            cancelStep = .done
         case .changed: showSuccessSheet = true
         case nil: break
         }
@@ -272,12 +277,14 @@ extension SubscriptionPlansView {
         case .ask:
             CancelPlanSheet(
                 endDate: endDate,
+                freeTrial: viewModel.subscription?.freeTrial == true,
                 onKeep: { cancelStep = nil },
                 onCancelSubscription: { cancelStep = .confirm }
             )
         case .confirm:
             ConfirmCancelSheet(
                 endDate: endDate,
+                freeTrial: viewModel.subscription?.freeTrial == true,
                 onKeep: { cancelStep = nil },
                 onCancelSubscription: {
                     // A second tap while the first is in flight used to send a
@@ -285,6 +292,7 @@ extension SubscriptionPlansView {
                     // confirmation the first one had just opened.
                     guard !cancelInFlight else { return }
                     cancelInFlight = true
+                    cancelEndedTrial = viewModel.subscription?.freeTrial == true
                     Task {
                         cancelStep = await viewModel.cancelSubscription() ? .done : nil
                         cancelInFlight = false
@@ -294,6 +302,7 @@ extension SubscriptionPlansView {
         case .done:
             SubscriptionCancelledSheet(
                 endDate: endDate,
+                trialEnded: cancelEndedTrial,
                 onContinueListening: { cancelStep = nil },
                 onReactivate: { cancelStep = nil }
             )

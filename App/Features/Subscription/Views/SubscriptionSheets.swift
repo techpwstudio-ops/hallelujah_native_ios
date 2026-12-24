@@ -226,6 +226,8 @@ struct RenewPlanSheet: View {
 /// `showCancelPlanSheet`.
 struct CancelPlanSheet: View {
     let endDate: Date
+    /// A Razorpay free trial: cancelling ends Premium now, not at `endDate`.
+    var freeTrial = false
     let onKeep: () -> Void
     let onCancelSubscription: () -> Void
 
@@ -237,8 +239,13 @@ struct CancelPlanSheet: View {
             Spacer().frame(height: 20)
             sheetTitle("Cancel Premium?")
             Spacer().frame(height: 16)
-            ParityBullet(text: "All members will keep Premium access until \(SubscriptionSheetFormat.date(endDate))")
-            ParityBullet(text: "After that, everyone will switch to the Free plan")
+            if freeTrial {
+                ParityBullet(text: "You're on a free trial. If you cancel, Premium ends right away and you won't be charged.")
+                ParityBullet(text: "Everyone will switch to the Free plan")
+            } else {
+                ParityBullet(text: "All members will keep Premium access until \(SubscriptionSheetFormat.date(endDate))")
+                ParityBullet(text: "After that, everyone will switch to the Free plan")
+            }
             ParityBullet(text: "You can restart Premium anytime")
             Spacer().frame(height: 28)
             ParitySheetButton(title: "Keep Premium", action: onKeep)
@@ -252,6 +259,8 @@ struct CancelPlanSheet: View {
 /// `showConfirmCancelSheet` (confirm_subscription.dart): left-aligned body.
 struct ConfirmCancelSheet: View {
     let endDate: Date
+    /// A Razorpay free trial: cancelling ends Premium now, not at `endDate`.
+    var freeTrial = false
     let onKeep: () -> Void
     let onCancelSubscription: () -> Void
 
@@ -266,12 +275,18 @@ struct ConfirmCancelSheet: View {
                 .foregroundStyle(AccountParity.white)
                 .multilineTextAlignment(.center)
             Spacer().frame(height: 16)
-            Text("Your Premium plan will remain active until \(SubscriptionSheetFormat.date(endDate)).")
+            Group {
+                if freeTrial {
+                    Text("You're on a free trial. If you cancel, Premium ends right away and you won't be charged.")
+                } else {
+                    Text("Your Premium plan will remain active until \(SubscriptionSheetFormat.date(endDate)).")
+                }
+            }
                 .font(AccountParity.bodyMedium)
                 .foregroundStyle(AccountParity.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Spacer().frame(height: 16)
-            Text("After this date:")
+            Text(freeTrial ? "Once you cancel:" : "After this date:")
                 .font(AccountParity.titleMedium)
                 .foregroundStyle(AccountParity.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,6 +320,8 @@ struct ConfirmCancelSheet: View {
 /// `showCancelledSheet` result sheet ("Subscription Cancelled").
 struct SubscriptionCancelledSheet: View {
     let endDate: Date
+    /// The cancel ended a Razorpay free trial at once: no "continue until".
+    var trialEnded = false
     let onContinueListening: () -> Void
     let onReactivate: () -> Void
 
@@ -319,7 +336,13 @@ struct SubscriptionCancelledSheet: View {
                 .foregroundStyle(AccountParity.white)
                 .multilineTextAlignment(.center)
             Spacer().frame(height: 16)
-            Text("Your Premium benefits will continue until \(SubscriptionSheetFormat.date(endDate)).\nYou can re-activate Premium anytime from the subscription page.")
+            Group {
+                if trialEnded {
+                    Text("Your free trial has ended and you won't be charged. You can subscribe again anytime.")
+                } else {
+                    Text("Your Premium benefits will continue until \(SubscriptionSheetFormat.date(endDate)).\nYou can re-activate Premium anytime from the subscription page.")
+                }
+            }
                 .font(AccountParity.bodyMedium)
                 .foregroundStyle(AccountParity.white)
                 .multilineTextAlignment(.center)
