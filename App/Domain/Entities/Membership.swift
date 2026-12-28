@@ -30,10 +30,14 @@ struct Subscription: Sendable, Equatable, Codable {
     let accessUntil: Date?
     let autoRenew: Bool
     let maxMembers: Int
+    /// True while a Razorpay plan is in its free trial: cancelling then ends
+    /// Premium at once, so the cancel sheets must not promise access to
+    /// `endDate`. Store trials never set it. Absent on older responses.
+    let freeTrial: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, planId, planName, ownerId, status, startDate, endDate, autoRenew
-        case accessUntil
+        case accessUntil, freeTrial
         case plan, provider
     }
 
@@ -73,6 +77,7 @@ struct Subscription: Sendable, Equatable, Codable {
         endDate = decodedEndDate
         accessUntil = Date.parseFlexibleISO8601(try container.decodeIfPresent(String.self, forKey: .accessUntil))
         autoRenew = try container.decodeIfPresent(Bool.self, forKey: .autoRenew) ?? true
+        freeTrial = (try? container.decodeIfPresent(Bool.self, forKey: .freeTrial)) ?? false
 
         let planContainer = try? container.nestedContainer(keyedBy: PlanKeys.self, forKey: .plan)
         maxMembers = (try planContainer?.decodeIfPresent(Int.self, forKey: .maxMembers)) ?? 0
@@ -92,6 +97,7 @@ struct Subscription: Sendable, Equatable, Codable {
         try container.encode(Self.isoFormatter.string(from: endDate), forKey: .endDate)
         try container.encodeIfPresent(accessUntil.map { Self.isoFormatter.string(from: $0) }, forKey: .accessUntil)
         try container.encode(autoRenew, forKey: .autoRenew)
+        try container.encode(freeTrial, forKey: .freeTrial)
 
         var planContainer = container.nestedContainer(keyedBy: PlanKeys.self, forKey: .plan)
         try planContainer.encode(maxMembers, forKey: .maxMembers)
