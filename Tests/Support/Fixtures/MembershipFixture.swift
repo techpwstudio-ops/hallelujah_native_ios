@@ -9,10 +9,12 @@ extension Membership {
         role: String = "owner",
         status: String = "active",
         endsInDays days: Int = 30,
-        maxMembers: Int = 1
+        maxMembers: Int = 1,
+        freeTrial: Bool? = nil
     ) throws -> Membership {
         let formatter = ISO8601DateFormatter()
         let now = Date()
+        let trialField = freeTrial.map { "\"freeTrial\": \($0)," } ?? ""
         let json = """
         {
           "role": "\(role)",
@@ -24,7 +26,7 @@ extension Membership {
             "status": "\(status)",
             "startDate": "\(formatter.string(from: now.addingTimeInterval(-86_400)))",
             "endDate": "\(formatter.string(from: now.addingTimeInterval(Double(days) * 86_400)))",
-            "autoRenew": true,
+            "autoRenew": true, \(trialField)
             "plan": { "maxMembers": \(maxMembers) },
             "provider": { "provider": "apple" }
           }

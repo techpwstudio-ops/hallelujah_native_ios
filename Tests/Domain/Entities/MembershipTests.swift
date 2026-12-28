@@ -38,4 +38,16 @@ struct MembershipTests {
         #expect(membership.subscription.providerName == "apple")
         #expect(try !Membership.fixture(role: "member").isOwner)
     }
+
+    @Test func freeTrialDecodesAndDefaultsToFalse() throws {
+        #expect(try Membership.fixture(freeTrial: true).subscription.freeTrial)
+        #expect(try !Membership.fixture(freeTrial: false).subscription.freeTrial)
+        #expect(try !Membership.fixture().subscription.freeTrial)
+    }
+
+    @Test func freeTrialSurvivesAnEncodeDecodeRoundTrip() throws {
+        let membership = try Membership.fixture(freeTrial: true)
+        let decoded = try JSONDecoder().decode(Membership.self, from: JSONEncoder().encode(membership))
+        #expect(decoded.subscription.freeTrial)
+    }
 }
