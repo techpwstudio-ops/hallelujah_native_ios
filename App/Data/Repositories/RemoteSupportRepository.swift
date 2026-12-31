@@ -8,7 +8,7 @@ final class RemoteSupportRepository: SupportRepository {
     }
 
     func fetchFAQs() async throws -> [FAQItem] {
-        let response = try await client.send(.faqs)
+        let response = try await client.sendReadSnapshot(.faqs)
         guard response.statusCode == 200 else {
             throw SupportRepositoryError.unexpectedStatus(response.statusCode)
         }

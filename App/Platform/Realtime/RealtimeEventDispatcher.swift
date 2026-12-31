@@ -64,6 +64,8 @@ final class RealtimeEventDispatcher {
             refreshUserDetails()
         case "songs.public":
             handleSongPublished(envelope)
+        case "app.cdn.changed":
+            handleCDNChanged(envelope)
         default:
             logger.debug("no handler for realtime event: \(name)")
         }
@@ -171,6 +173,34 @@ final class RealtimeEventDispatcher {
     /// `premium.update` (`_onPremiumUpdated`): `OurSession.fetchUserDetails()`
     /// — re-reads `/users/me`, which refreshes the cached user and the
     /// membership store.
+    /// `app.cdn.changed` (`_onCdnChanged`): the admin switched the CDN. The
+    /// push carries only a version, never a host, so ask the server — a
+    /// forged push can at most make the app re-ask. Skipped when the app
+    /// already holds that version. `/dashboard/init` carries the same answer
+    /// on the next launch if this push is missed.
+    private func handleCDNChanged(_ envelope: RealtimeEnvelope) {
+        var version = 0
+        if let payload = payloadData(envelope),
+           let object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
+            version = (object["version"] as? Int) ?? Int("\(object["version"] ?? "")") ?? 0
+        }
+        if version > 0, version <= RemoteSettings.current.cdnVersion { return }
+        guard let client = DependencyContainer.current.resolveIfRegistered(HTTPClient.self) else { return }
+        let logger = self.logger
+        Task { @MainActor in
+            do {
+                let response = try await client.send(.cdnConfig, silent: true)
+                guard response.statusCode == 200,
+                      let json = (try? JSONSerialization.jsonObject(with: response.data)) as? [String: Any],
+                      let cdn = json["data"] as? [String: Any] else { return }
+                RemoteSettings.applyCDN(cdn)
+                logger.info("CDN switched to \(RemoteSettings.current.cdnUrl)")
+            } catch {
+                logger.warning("CDN refresh failed: \(error)")
+            }
+        }
+    }
+
     private func refreshUserDetails() {
         guard let repository = DependencyContainer.current.resolveIfRegistered((any AuthRepository).self) else { return }
         Task {

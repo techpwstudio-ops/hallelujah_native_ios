@@ -18,7 +18,7 @@ final class RemoteVerseOfDayRepository: VerseOfDayRepository {
     }
 
     func fetchHistory(page: Int) async throws -> Paginated<VerseOfDay> {
-        let response = try await client.send(.verseOfDayHistory(page: page))
+        let response = try await client.sendReadSnapshot(.verseOfDayHistory(page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw VerseOfDayRepositoryError.unexpectedStatus(response.statusCode)
         }

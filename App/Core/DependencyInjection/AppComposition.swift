@@ -109,10 +109,11 @@ enum AppComposition {
         // below must capture it directly, matching `currentUserStore`'s/
         // `signOutSignal`'s own capture-by-local-`let` shape immediately
         // above — a closure can't capture a local variable declared after
-        // itself. Fatal on failure, same posture as `Database.makeDefault`
-        // and the `DiskCache` registration further below: a downloads
-        // directory that can't be created means downloads can't function.
-        let downloadCatalogStore = try! DownloadCatalogStore()
+        // itself. Never fatal (it was `try!`, a crash on every launch for
+        // anyone whose Application Support couldn't be opened): the store
+        // falls back to a temporary folder and the error goes to Crashlytics.
+        let launchCrashReporter = FirebaseCrashReporter()
+        let downloadCatalogStore = DownloadCatalogStore.makeResilient { launchCrashReporter.recordError($0) }
         let downloadEngine = DownloadEngine(
             proxyBaseURL: configuration.proxyBaseURL,
             tokenProvider: session,
@@ -165,6 +166,8 @@ enum AppComposition {
                 // T46 — a signed-out user's downloaded audio must not remain
                 // accessible to whoever signs in next on a shared device.
                 Task { @MainActor in downloadEngine.deleteAll() }
+                // ...and nor must the songs they merely listened to.
+                Task { await PlayedSongCache.shared.clearAll() }
                 // T67 — a signed-out user must stop receiving realtime events
                 // scoped to their old session's rooms.
                 Task { @MainActor in realtimeConnectionManager.disconnect() }
@@ -378,6 +381,13 @@ enum AppComposition {
             tokenProvider: session
         )
         container.register(AudioEngine.self) { audioEngine }
+        // Play-time links: asked only when a song's list carries no usable
+        // link (the server stops sending them per platform and build, from
+        // Developer → Security). Its own client so a slow answer never holds
+        // another request; the store gives up after 2.5 s and the proxy plays.
+        audioEngine.playLinks = PlayLinkStore(
+            fetch: PlayLinkStore.remoteFetch(client: HTTPClient(configuration: configuration, authProvider: session))
+        )
         // Podcast player (Phase 1/2) — captured shared instances. The detail cache
         // is one in-memory copy per song, shared by the player and the song menu
         // (I2). The store is shared so the player and the transcript screen read one timeline.
@@ -412,6 +422,10 @@ enum AppComposition {
         // resolution, so a downloaded (T46) song plays from disk instead.
         audioEngine.localFileURLProvider = { [downloadEngine] songID in
             downloadEngine.localFileURL(for: songID)
+        }
+        // Encrypted downloads: a file the player has loaded is encrypted later.
+        downloadEngine.isSongInUse = { [weak audioEngine] songID in
+            audioEngine?.hasLoaded(songID: songID) ?? false
         }
         // T33 — a captured shared instance, same reasoning as `audioEngine`:
         // it's the one source of truth for the queue/source/shuffle/repeat
@@ -453,16 +467,18 @@ enum AppComposition {
         playerAdController.bind(engine: audioEngine, adBreaks: adPacingController)
         container.register(PlayerAdController.self) { playerAdController }
 
-        // Fatal on failure, same as the config/Info.plist parsing above: a
-        // database or cache directory that can't be created means the app
-        // can't function, so fail loudly at launch rather than limp along.
+        // Not fatal any more (it was `try!`): a broken database file used to
+        // crash every launch until the app was deleted. `makeResilient`
+        // opens the file as before, replaces it only when SQLite says it is
+        // corrupt, and otherwise runs on an in-memory copy for this launch.
+        // See `Database.makeResilient`.
         var migrator = DatabaseMigrator()
         migrator.registerAnalyticsMigrations()
         // T54 — the Bible chapter/note local cache's own migration set.
         migrator.registerBibleMigrations()
         // T56 — the verse-of-day local cache's own migration set.
         migrator.registerVerseOfDayMigrations()
-        let database = try! Database.makeDefault(migrator: migrator)
+        let database = Database.makeResilient(migrator: migrator) { launchCrashReporter.recordError($0) }
         container.register(Database.self) { database }
         // T54 — same "no shared state to capture" reasoning as the other
         // repositories above; needs `database` (for its local chapter/note
@@ -517,7 +533,9 @@ enum AppComposition {
         let bibleRecentSearchStore = BibleRecentSearchStore(keyValueStore: userDefaultsStore, clock: SystemClock())
         container.register(BibleRecentSearchStore.self) { bibleRecentSearchStore }
         container.register((any KeyValueStoring).self) { UserDefaultsKeyValueStore() }
-        container.register(DiskCache.self) { try! DiskCache(directoryName: "artwork") }
+        container.register(DiskCache.self) {
+            DiskCache.makeResilient(directoryName: "artwork") { launchCrashReporter.recordError($0) }
+        }
 
         // T56 — same "no shared state to capture" reasoning as
         // `BibleRepository`/`BibleOfflineRepository` above; needs `database`

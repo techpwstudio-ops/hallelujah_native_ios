@@ -26,7 +26,6 @@ struct AppShellView: View {
     // latter's zoom transition can originate from the former's exact frame.
     @Namespace private var playerTransitionNamespace
 
-    @Environment(\.appTheme) private var theme
     @Environment(\.scenePhase) private var scenePhase
 
     /// Set on `.background`, consumed on the next `.active`.
@@ -57,7 +56,7 @@ struct AppShellView: View {
                     Label {
                         Text(tab.titleKey)
                     } icon: {
-                        theme.icon(tab.icon, size: 28)
+                        Image(tab.tabBarAssetName)
                     }
                 }
                 .tag(tab)
@@ -100,6 +99,10 @@ struct AppShellView: View {
         .onAppear {
             networkStatus.start()
             reviewPrompt.onForeground()
+            // Back to the song the listener had when the app was last
+            // closed, paused. Once per launch; a no-op if something is
+            // already playing (CarPlay, a deep link).
+            Task { await queueController.restoreSavedSession() }
         }
         .onChange(of: scenePhase) { _, newPhase in
             switch newPhase {
@@ -115,6 +118,7 @@ struct AppShellView: View {
                 wasBackgrounded = true
                 networkStatus.suspend()
                 audioEngine.persistPlaybackPosition()
+                Task { await queueController.saveSessionNow() }
             default: break
             }
         }
@@ -247,13 +251,15 @@ private struct AppRouteDestinationView: View {
             DownloadsView(type: type)
         case .storageSettings:
             StorageSettingsView()
-        case let .contentSearch(userPlaylistID, _, _, isSelect):
+        case let .contentSearch(userPlaylistID, tags, _, isSelect):
             // `addToUserPlaylist` (`add_to_custom_playlist.dart`): the "+" on
             // a user playlist pushes this same search route in select mode.
             if isSelect, let userPlaylistID {
                 AddSongsToPlaylistView(playlistID: userPlaylistID)
             } else {
-                ContentSearchView()
+                // Outside select mode `tags` carries an opening query (Emet's
+                // "search for X" action); empty = the normal search page.
+                ContentSearchView(initialQuery: tags.first)
             }
         case let .seeAllSongs(type, _, image, imageVariants, _, uniqueIDWithType, label, _, dataID):
             SeeAllSongsView(

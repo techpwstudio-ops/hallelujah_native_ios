@@ -65,6 +65,16 @@ final class SongMenuViewModel {
     var isEpisode: Bool { song.isEpisode }
     var isInUserPlaylist: Bool { userPlaylistID != nil }
 
+    /// Whether the menu offers the download row at all. Hidden when the
+    /// rights owner does not allow downloads (backend
+    /// `docs/features/song-downloads.md`), unless a copy is already saved or
+    /// in flight, which can still be removed or cancelled.
+    var showsDownload: Bool {
+        if downloadState != nil { return true }
+        if song.downloadable == false { return false }
+        return !DownloadPermissionStore.shared.isBlocked(songID: song.id)
+    }
+
     /// Title of the download row, ported from the `switch` over
     /// `DownloadTaskStatus` in `song_menu_sheet.dart`.
     var downloadTitle: String {
@@ -169,6 +179,11 @@ final class SongMenuViewModel {
         }
         switch downloadEngine.tasks[song.id]?.state {
         case nil:
+            // The server decides, not the list this song came from: the owner
+            // may have changed the setting since it was loaded.
+            guard await downloadEngine.downloadAllowed(songID: song.id) else {
+                return .notice(String(localized: "This song can't be downloaded."))
+            }
             let quality = await AudioQualitySelector.live(keyValueStore: keyValueStore).targetQuality()
             await downloadEngine.enqueue(song: song, quality: quality)
         case .completed, .queued:

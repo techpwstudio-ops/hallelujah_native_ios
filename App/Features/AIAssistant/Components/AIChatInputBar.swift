@@ -79,8 +79,23 @@ struct AIChatInputBar: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            // The field is one text line tall (about 20pt) inside a card that
+            // is about 56pt tall, so a tap on the card's padding or beside the
+            // text hit nothing and the keyboard stayed down until a later tap
+            // landed on the line itself. This catches those taps. The buttons
+            // and the field sit above it and keep their own taps.
+            .background {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if !isBusy { isFocused = true }
+                    }
+            }
         }
-        .glassRounded(20, interactive: true)
+        // Not `interactive`: that makes the whole card a touch-tracking glass
+        // control (press bounce) that competes with the text field for the
+        // first touch. The card is a text field, not a button.
+        .glassRounded(20)
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         // Native-only tablet/Mac adaptation: lines up with the chat column.

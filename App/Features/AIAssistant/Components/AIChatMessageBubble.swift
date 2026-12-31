@@ -39,6 +39,20 @@ struct AIChatMessageBubble: View {
     }
 }
 
+extension AIChatMessageBubble: @MainActor Equatable {
+    /// The retry closure is rebuilt on every transcript update and closures
+    /// can't be compared, so SwiftUI re-ran every visible row's body — the
+    /// markdown parse, the read-aloud script scan — on every streamed token,
+    /// not just the row that was growing. Comparing the message (and whether a
+    /// closure is there at all; the closures themselves capture nothing that
+    /// changes) lets the other rows keep their last render.
+    static func == (lhs: AIChatMessageBubble, rhs: AIChatMessageBubble) -> Bool {
+        lhs.message == rhs.message
+            && (lhs.onRetry == nil) == (rhs.onRetry == nil)
+            && (lhs.onCopy == nil) == (rhs.onCopy == nil)
+    }
+}
+
 // MARK: - User
 
 private struct UserBubble: View {
@@ -128,6 +142,20 @@ private struct BubbleTail: Shape {
 
 // MARK: - Assistant
 
+/// The assistant's logo with its 8pt inset. Shared by the reply row and the
+/// thinking row (`AIChatThinkingBubble`) so the logo doesn't shift or resize
+/// when the first token swaps one for the other.
+struct AIAssistantAvatar: View {
+    var body: some View {
+        Image("AppLogo")
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .frame(width: Dimens.iconSize, height: Dimens.iconSize)
+            .clipShape(Circle())
+            .padding(8)
+    }
+}
+
 private struct AssistantBubble: View {
     let message: AIMessage
     let onRetry: ((String) -> Void)?
@@ -135,12 +163,7 @@ private struct AssistantBubble: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            Image("AppLogo")
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: Dimens.iconSize, height: Dimens.iconSize)
-                .clipShape(Circle())
-                .padding(8)
+            AIAssistantAvatar()
             Spacer().frame(width: 10)
 
             VStack(alignment: .leading, spacing: 0) {
@@ -216,38 +239,50 @@ private struct AIActionRow: View {
         }
     }
 
+    /// One size and one tint for every action under a reply. They were three
+    /// different SF Symbol stand-ins: copy and speaker 18pt white, share 16pt
+    /// grey, so the row read as two sizes and two colours. Now all three are
+    /// the brand SVGs the rest of the app uses, at the same box and colour.
+    private static let actionIconSize: CGFloat = 22
+
+    private func actionIcon(_ asset: String) -> some View {
+        Image(asset)
+            .resizable()
+            .scaledToFit()
+            .frame(width: Self.actionIconSize, height: Self.actionIconSize)
+            .foregroundStyle(AIColors.white70)
+            .contentShape(Rectangle())
+    }
+
     var body: some View {
         let hasContent = !(message.content ?? "").isEmpty
         let isActive = speaker.isActive(for: message.id)
         let isLoading = isActive && speaker.status == .loading
+        let canReadAloud = isActive || ReadAloudSupport.canReadAloud(message.content)
 
         HStack(spacing: Dimens.spacing16) {
             Button {
                 copy(message.content)
             } label: {
-                // `assets/icons/copy.svg` stand-in.
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: 18))
-                    .foregroundStyle(Color.white)
-                    .frame(width: 24, height: 24)
+                actionIcon("copy")
             }
             .buttonStyle(.plain)
             .disabled(!hasContent)
 
-            if isLoading {
+            if !canReadAloud {
+                // No voice on this device for the reply's language — see
+                // `ReadAloudSupport`.
+                EmptyView()
+            } else if isLoading {
                 ProgressView()
                     .progressViewStyle(.circular)
                     .tint(AIColors.white54)
-                    .frame(width: Dimens.spacing20, height: Dimens.spacing20)
+                    .frame(width: Self.actionIconSize, height: Self.actionIconSize)
             } else {
                 Button {
                     speaker.play(messageID: message.id, content: message.content, language: message.language)
                 } label: {
-                    // `assets/icons/play_loud.svg` stand-in.
-                    Image(systemName: "speaker.wave.2")
-                        .font(.system(size: 18))
-                        .foregroundStyle(Color.white)
-                        .frame(width: 24, height: 24)
+                    actionIcon("play_loud")
                 }
                 .buttonStyle(.plain)
                 .disabled(!hasContent)
@@ -255,11 +290,7 @@ private struct AIActionRow: View {
 
             if let content = message.content, !content.isEmpty {
                 Button { share(content) } label: {
-                    // `assets/icons/share.svg` stand-in, tinted `hintColor`.
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 16))
-                        .foregroundStyle(AIColors.hint)
-                        .frame(width: 22, height: 22)
+                    actionIcon("share")
                         .opacity(isPreparingShare ? 0.4 : 1)
                 }
                 .buttonStyle(.plain)

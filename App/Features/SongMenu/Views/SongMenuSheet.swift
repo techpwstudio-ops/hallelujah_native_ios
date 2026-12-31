@@ -75,10 +75,12 @@ struct SongMenuSheet: View {
                 SongMenuRow(systemImage: "person.2", title: "View credits") {
                     viewModel.page = .credits
                 }
-                SongMenuRow(systemImage: viewModel.downloadSystemImage, title: LocalizedStringKey(viewModel.downloadTitle)) {
-                    run { await viewModel.download() }
-                } trailing: {
-                    if viewModel.blocksPremium { GoPremiumBadge() }
+                if viewModel.showsDownload {
+                    SongMenuRow(systemImage: viewModel.downloadSystemImage, title: LocalizedStringKey(viewModel.downloadTitle)) {
+                        run { await viewModel.download() }
+                    } trailing: {
+                        if viewModel.blocksPremium { GoPremiumBadge() }
+                    }
                 }
                 SongMenuRow(systemImage: "flag", title: "Report") {
                     viewModel.page = .report

@@ -59,6 +59,13 @@ struct ReaderView: View {
     @State private var offlineService: BibleOfflineDownloadService = DependencyContainer.current.resolve()
 
     @Environment(AppNavigationCoordinator.self) private var coordinator
+    /// Drives hiding "Ask Emet" while offline: Emet answers are generated on
+    /// the server (a new conversation + message per ask, nothing cached), so
+    /// a downloaded chapter read offline has nothing to offer there. The store
+    /// already verifies a "not online" reading with a real probe before
+    /// flipping, so handoff blips don't toggle it; and the selection menu is
+    /// built when it opens, so a change can't make a visible item flicker.
+    @Environment(NetworkStatusStore.self) private var networkStatus
     @Environment(\.toastCenter) private var toastCenter
 
     // The bottom row matches the system tab bar below it (iOS 26 floating bar,
@@ -466,7 +473,9 @@ struct ReaderView: View {
                             },
                             onOpenNote: { noteEditorVerse = verse },
                             onShare: { Task { await share(verse: verse) } },
-                            onAskEmet: { askEmetVerse = AskEmetSelection(verse: verse, selectedText: $0) }
+                            onAskEmet: networkStatus.isOffline
+                                ? nil
+                                : { askEmetVerse = AskEmetSelection(verse: verse, selectedText: $0) }
                         )
                         .id(verse.verseNumber)
                     }

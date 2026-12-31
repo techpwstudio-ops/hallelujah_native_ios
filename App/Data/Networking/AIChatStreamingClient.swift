@@ -132,7 +132,7 @@ final class AIChatStreamingClient: Sendable {
         request.httpMethod = "POST"
         // Body carries only `message` — attachments/audioKey are out of
         // scope (no attachment or voice/TTS send path in T58 v1).
-        request.httpBody = try JSONEncoder().encode(AIStreamRequestBodyDTO(message: payload.message))
+        request.httpBody = try JSONEncoder().encode(AIStreamRequestBodyDTO(message: payload.message, appActions: payload.appActions ? true : nil))
 
         let token = await authProvider.currentAccessToken() ?? ""
         request.allHTTPHeaderFields = [
@@ -167,6 +167,8 @@ final class AIChatStreamingClient: Sendable {
 /// String}` only.
 private struct AIStreamRequestBodyDTO: Encodable, Sendable {
     let message: String?
+    /// `true` lets Emet use its app-action tools; omitted otherwise.
+    let appActions: Bool?
 }
 
 /// One decoded SSE `data:` payload. `message` is `JSONValue`

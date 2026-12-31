@@ -2,11 +2,11 @@ import SwiftUI
 
 /// T58 — renders one `AIToolResult` from the tool-data embedding protocol
 /// (`AIMessage.parseRawContent(raw:)`, `App/Domain/Entities/AIChatModels.swift`).
-/// A dispatcher keyed on `toolResult.name`: only `getVerseOfDay` is a
-/// recognized tool today. Any other/unrecognized name — and a `getVerseOfDay`
+/// A dispatcher keyed on `toolResult.name`: `getVerseOfDay`, plus Emet's four app-action tools (`EmetAppAction`),
+/// which render as `EmetActionCards`. Any other/unrecognized name — and a `getVerseOfDay`
 /// payload that doesn't decode as expected, or decodes with `found == false`
 /// — renders nothing (`EmptyView`), never a broken card. Do not add branches
-/// for other tool names speculatively; only `getVerseOfDay` exists today.
+/// for other tool names speculatively.
 struct AIToolResultCard: View {
     let toolResult: AIToolResult
 
@@ -19,6 +19,10 @@ struct AIToolResultCard: View {
            let payload = Self.decodePayload(toolResult.result),
            payload.found {
             verseOfDayCard(payload)
+        } else if let actions = EmetAppAction.result(from: toolResult) {
+            // Emet's app-action tools: tappable cards for what it opened or
+            // found (`EmetActionCards.swift`).
+            EmetActionCards(result: actions)
         } else {
             EmptyView()
         }

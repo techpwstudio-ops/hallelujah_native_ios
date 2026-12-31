@@ -13,6 +13,10 @@ struct AIMessageDTO: Decodable, Sendable {
     let attachments: [AIAttachmentDTO]?
     let createdAt: String?
     let language: String?
+    /// The server strips the `__TD__` prefix before saving a reply and keeps
+    /// the tool results here instead, so a finished or reloaded message
+    /// still shows its cards.
+    let toolData: [AIToolResult]?
 }
 
 extension AIMessageDTO {
@@ -25,7 +29,7 @@ extension AIMessageDTO {
             id: id,
             role: role,
             content: parsed.content,
-            toolData: parsed.toolData,
+            toolData: parsed.toolData ?? (toolData?.isEmpty == false ? toolData : nil),
             attachments: (attachments ?? []).map { $0.toDomain() },
             createdAt: Date.parseFlexibleISO8601(createdAt) ?? Date(),
             isStreaming: false,
@@ -164,6 +168,7 @@ struct AISendMessageRequestDTO: Encodable, Sendable {
     let provider: String?
     let attachments: [AIAttachmentPayloadDTO]?
     let tts: Bool?
+    let appActions: Bool?
 
     /// `AiSendPayload.toJson`: only populated keys are sent; `attachments`
     /// only when non-empty; `tts` only when true.
@@ -176,6 +181,7 @@ struct AISendMessageRequestDTO: Encodable, Sendable {
             ? nil
             : payload.attachments.map { AIAttachmentPayloadDTO(key: $0.key, type: $0.type, mimeType: $0.mimeType) }
         tts = payload.tts ? true : nil
+        appActions = payload.appActions ? true : nil
     }
 }
 

@@ -300,8 +300,9 @@ struct PlayerVideoExpandButton: View {
     }
 }
 
-/// A spinner centred over the artwork while the silent video comes up, on a small dark square so it
-/// shows over a light cover. It appears only once the wait has lasted `VideoSync.spinnerDelayMs`,
+/// A bare spinner centred over the artwork while the silent video comes up: the system activity
+/// indicator with no backing square (Sonu, 2026-12-14), and a soft shadow on its spokes so it still
+/// reads over a light cover. It appears only once the wait has lasted `VideoSync.spinnerDelayMs`,
 /// so a quick switch shows none. It fades in and out, takes no touches and no space.
 struct PlayerVideoLoadingIndicator: View {
     let isVisible: Bool
@@ -318,11 +319,7 @@ struct PlayerVideoLoadingIndicator: View {
                     .progressViewStyle(.circular)
                     .tint(PlayerStyle.white)
                     .scaleEffect(PlayerStyle.loadingSpinnerScale)
-                    .frame(width: PlayerStyle.loadingBackdropSize, height: PlayerStyle.loadingBackdropSize)
-                    .background(
-                        PlayerStyle.loadingBackdrop,
-                        in: RoundedRectangle(cornerRadius: PlayerStyle.loadingBackdropRadius, style: .continuous)
-                    )
+                    .shadow(color: PlayerStyle.loadingSpinnerShadow, radius: PlayerStyle.loadingSpinnerShadowRadius)
                     .opacity(hasAppeared ? 1 : 0)
                     .transition(.opacity)
                     .accessibilityLabel(String(localized: "Loading…"))

@@ -67,6 +67,17 @@ struct AIMessage: Identifiable, Sendable, Equatable {
     var isStreaming: Bool
     var isError: Bool
     var language: String?
+    /// The key the transcript lists this row under when it has to outlive
+    /// `id`. A reply is inserted under a placeholder id and, when it ends, the
+    /// server's finished message (a different `id`) takes its place. Listed by
+    /// `id`, that swap tears the row down and builds it again — a flash, and a
+    /// scroll jump — so the finished message inherits the placeholder's key and
+    /// the row is updated in place. `nil` means the row is listed by `id`.
+    var rowKey: String? = nil
+
+    /// What the transcript's `ForEach` / `.id` use. `id` stays the server's
+    /// own id, which sharing, read-aloud and retry still need.
+    var listID: String { rowKey ?? id }
 }
 
 extension AIMessage {
@@ -203,6 +214,11 @@ struct AISendPayload: Sendable {
     let provider: String?
     let attachments: [AIAttachmentPayload]
     let tts: Bool
+    /// Lets Emet use its app-action tools (open a verse, a screen, a song,
+    /// a playlist, a podcast). Sent as `appActions: true`; the server never
+    /// offers those tools without it, and never on voice. Off for the
+    /// reader's verse sheet, where jumping away would be wrong.
+    let appActions: Bool
 
     init(
         message: String?,
@@ -210,7 +226,8 @@ struct AISendPayload: Sendable {
         audioMimeType: String? = nil,
         provider: String? = nil,
         attachments: [AIAttachmentPayload] = [],
-        tts: Bool = false
+        tts: Bool = false,
+        appActions: Bool = true
     ) {
         self.message = message
         self.audioKey = audioKey
@@ -218,6 +235,7 @@ struct AISendPayload: Sendable {
         self.provider = provider
         self.attachments = attachments
         self.tts = tts
+        self.appActions = appActions
     }
 
     /// Streaming is safe only for plain text-only messages

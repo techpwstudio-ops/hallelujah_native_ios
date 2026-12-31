@@ -5,7 +5,9 @@ enum SessionError: Error, Sendable {
     /// `OurSession.refreshIfNeeded`: the refresh token itself has lapsed, so
     /// there is nothing left to refresh with — the user must sign in again.
     case refreshTokenExpired
-    case refreshFailed(statusCode: Int)
+    /// `code` is the server's machine-readable `code` from the JSON body,
+    /// when there is one (`auth_refresh_refused` from servers that have it).
+    case refreshFailed(statusCode: Int, code: String? = nil)
 }
 
 /// Owns the current tokens, persists them via `TokenStoring`, and coordinates
@@ -62,15 +64,24 @@ actor Session: AuthTokenProviding {
     /// tokens alone (Dart's `refreshIfNeeded` swallows those and the monitor
     /// retries in 30 s) — logging out because the train went into a tunnel
     /// would be far worse than a delayed refresh.
+    ///
+    /// The refresh endpoint refuses only with 401 (`refreshTokenHandler` on
+    /// the server), and newer servers name the refusal with
+    /// `code: "auth_refresh_refused"`. A 403 or 404 WITHOUT that code comes
+    /// from something in front of the API (a firewall, a CDN, a bad deploy
+    /// or a wrong route) and used to sign every iOS user out at once; it is
+    /// now retried like a 5xx.
     static func endsSession(after error: any Error) -> Bool {
         guard let sessionError = error as? SessionError else { return false }
         switch sessionError {
         case .noRefreshToken, .refreshTokenExpired:
             return true
-        case .refreshFailed(let statusCode):
-            return [401, 403, 404].contains(statusCode)
+        case .refreshFailed(let statusCode, let code):
+            return statusCode == 401 || code == refreshRefusedCode
         }
     }
+
+    static let refreshRefusedCode = "auth_refresh_refused"
 
     func setOnLogout(_ handler: @escaping @Sendable () -> Void) {
         onLogout = handler
@@ -211,7 +222,8 @@ actor Session: AuthTokenProviding {
         let body = try JSONEncoder().encode(["refreshToken": refreshToken])
         let response = try await refreshClient.send(.refreshToken, body: body)
         guard response.statusCode == 200 else {
-            throw SessionError.refreshFailed(statusCode: response.statusCode)
+            let object = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any]
+            throw SessionError.refreshFailed(statusCode: response.statusCode, code: object?["code"] as? String)
         }
         let refreshed = try JSONDecoder.authTokens.decode(AuthTokens.self, from: response.data)
         // `createSession(deviceId:)` runs on refresh too, and only overwrites

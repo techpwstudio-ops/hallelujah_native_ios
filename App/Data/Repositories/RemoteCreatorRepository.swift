@@ -44,7 +44,7 @@ final class RemoteCreatorRepository: CreatorRepository {
     }
 
     func fetchAllCreators(page: Int) async throws -> Paginated<Creator> {
-        let response = try await client.send(.allCreators(page: page))
+        let response = try await client.sendReadSnapshot(.allCreators(page: page), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw CreatorRepositoryError.unexpectedStatus(response.statusCode)
         }

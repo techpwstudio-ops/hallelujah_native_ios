@@ -51,7 +51,11 @@ final class RemoteBibleOfflineRepository: BibleOfflineRepository {
         guard let encodedLanguage = language.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
             throw BibleOfflineRepositoryError.failed(status: 0)
         }
-        guard let url = URL(string: "https://\(cdnHost)/hallelujah/system/public/bible-db-snapshot/\(encodedLanguage)/\(bookNumber).json") else {
+        // The admin-chosen CDN (CloudFront or Bunny) when the server sent one,
+        // as Dart's `S3Service` does via `EndPoints.cloudFrontUrl`; the build's
+        // host otherwise. Backend docs/features/cdn-switching.md.
+        let host = URL(string: RemoteSettings.current.cdnUrl)?.host ?? cdnHost
+        guard let url = URL(string: "https://\(host)/hallelujah/system/public/bible-db-snapshot/\(encodedLanguage)/\(bookNumber).json") else {
             throw BibleOfflineRepositoryError.failed(status: 0)
         }
 

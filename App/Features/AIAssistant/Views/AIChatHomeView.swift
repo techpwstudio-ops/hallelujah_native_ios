@@ -126,7 +126,7 @@ struct AIChatHomeView: View {
             GlassIconButton(
                 systemName: "clock.arrow.circlepath",
                 size: 44,
-                iconSize: 20,
+                iconSize: 17,
                 accessibilityLabel: "History"
             ) {
                 coordinator.push(.aiHistory)
@@ -139,8 +139,9 @@ struct AIChatHomeView: View {
                     resetToEmptyState()
                 } label: {
                     HStack(spacing: 4) {
+                        // Same 17pt semibold as the History glyph beside it.
                         Image(systemName: "plus")
-                            .font(.system(size: 17, weight: .medium))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Color.white)
                         Text("New Chat")
                             .font(AIColors.font(13))
@@ -317,6 +318,13 @@ struct AIChatConversationView: View {
     @State private var attachments: [AIPendingAttachment] = []
     @State private var isPhotoPickerPresented = false
     @State private var photoSelection: PhotosPickerItem?
+    /// Whether this transcript is on screen. Emet's auto-open only fires
+    /// while it is, so a reply that finishes after the user has moved on
+    /// never pulls them somewhere else.
+    @State private var isOnScreen = false
+    @State private var hasLoadedMessages = false
+    @State private var wasShownBefore = false
+    @State private var scrollGeneration = 0
 
     private let uploadRepository: any UploadRepository = DependencyContainer.current.resolve()
 
@@ -353,11 +361,37 @@ struct AIChatConversationView: View {
         }
         .background(AIColors.background)
         .task {
-            await viewModel.loadMessages()
+            // `.task` runs again every time the Emet tab comes back. Loading
+            // again then wiped the transcript (a spinner, then whatever the
+            // server had, which drops a reply still streaming), so the
+            // transcript is fetched once; a later visit only retries a load
+            // that never succeeded.
+            if !hasLoadedMessages || (viewModel.messages.isEmpty && !viewModel.isBusy) {
+                await viewModel.loadMessages()
+                hasLoadedMessages = viewModel.error == nil
+            }
             await sendInitialMessageIfNeeded()
         }
         .onAppear {
+            if wasShownBefore {
+                // Back from another tab: build the transcript's scroll view
+                // afresh. The lazy stack under a bottom-anchored scroll view
+                // can come back with no rows drawn (a blank chat) until the
+                // user scrolls; a new identity lays it out again, at the bottom.
+                scrollGeneration += 1
+            }
+            wasShownBefore = true
+            isOnScreen = true
             withAnimation(.easeOut(duration: 0.28)) { fadedIn = true }
+        }
+        .onDisappear { isOnScreen = false }
+        .onChange(of: viewModel.pendingAutoOpen) { _, action in
+            guard let action else { return }
+            viewModel.consumeAutoOpen()
+            // Not over the player or the voice overlay, and not after the
+            // user has left the chat.
+            guard isOnScreen, coordinator.presentedFullScreen == nil else { return }
+            EmetActionRouter.open(action, coordinator: coordinator)
         }
         .photosPicker(isPresented: $isPhotoPickerPresented, selection: $photoSelection, matching: .images)
         .onChange(of: photoSelection) { _, item in
@@ -386,17 +420,23 @@ struct AIChatConversationView: View {
     /// one placeholder row inserted up front and then filled in delta by
     /// delta, so the count never moves while the text grows past the fold.
     private struct NewestMessageState: Equatable {
+        /// The row's list key, not the server id: the finished reply keeps the
+        /// streamed row's key, so its arrival counts as growth, not a new row.
         let id: String?
         let contentSize: Int
         let toolCount: Int
+        /// Flips when the reply ends: the cursor goes and the Copy / Speak /
+        /// Share row arrives, which grows the row with nothing else here changed.
+        let isStreaming: Bool
     }
 
     private var newestMessageState: NewestMessageState {
         let newest = viewModel.messages.first
         return NewestMessageState(
-            id: newest?.id,
+            id: newest?.listID,
             contentSize: newest?.content?.utf8.count ?? 0,
-            toolCount: newest?.toolData?.count ?? 0
+            toolCount: newest?.toolData?.count ?? 0,
+            isStreaming: newest?.isStreaming ?? false
         )
     }
 
@@ -420,14 +460,19 @@ struct AIChatConversationView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(16)
                         }
-                        ForEach(Array(orderedMessages.enumerated()), id: \.element.id) { index, message in
+                        // Listed by `listID`: a streamed reply keeps its row when
+                        // the server's finished message replaces the placeholder.
+                        ForEach(Array(orderedMessages.enumerated()), id: \.element.listID) { index, message in
                             AIChatMessageBubble(
                                 message: message,
                                 onRetry: viewModel.canRetry(messageID: message.id)
                                     ? { messageID in Task { await viewModel.retry(messageID: messageID) } }
                                     : nil
                             )
-                            .id(message.id)
+                            // Rows that didn't change skip their body while a
+                            // reply streams in (see `AIChatMessageBubble ==`).
+                            .equatable()
+                            .id(message.listID)
                             .onAppear {
                                 guard index <= 1, viewModel.hasMore, !viewModel.isLoadingMore else { return }
                                 Task { await viewModel.loadMore() }
@@ -447,6 +492,7 @@ struct AIChatConversationView: View {
                     .readableContentWidth()
                 }
                 .defaultScrollAnchor(.bottom)
+                .id(scrollGeneration)
                 .scrollDismissesKeyboard(.interactively)
                 .simultaneousGesture(TapGesture().onEnded { aiDismissKeyboard() })
                 .onChange(of: newestMessageState) { old, new in
@@ -458,8 +504,9 @@ struct AIChatConversationView: View {
                             proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                         }
                     } else {
-                        // Mid-stream growth: no animation, so a burst of
-                        // deltas doesn't queue up competing scroll animations.
+                        // Growth in place (a delta, or the reply ending): no
+                        // animation, so a burst of deltas doesn't queue up
+                        // competing scroll animations.
                         proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
                     }
                 }

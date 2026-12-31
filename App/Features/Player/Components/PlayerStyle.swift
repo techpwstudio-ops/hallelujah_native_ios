@@ -34,8 +34,9 @@ enum PlayerStyle {
     static let greyMuted = Color(red: 117.0 / 255, green: 117.0 / 255, blue: 117.0 / 255)
     /// `shadowOpacity` (`lib/theme/values.dart`).
     static let shadowOpacity: Double = 0.06
-    /// What a loading spinner sits on over the artwork, so it reads over light covers too.
-    static let loadingBackdrop = Color.black.opacity(0.45)
+    /// The shadow on the loading spinner's spokes over the artwork, so it reads over light covers
+    /// without a backing square.
+    static let loadingSpinnerShadow = Color.black.opacity(0.5)
 
     // MARK: Typography (`AppTextStyles` + per-call-site overrides)
 
@@ -64,10 +65,9 @@ enum PlayerStyle {
     static let queueRowBox: CGFloat = 44
     /// The full-screen arrows in the video's corner.
     static let videoExpandGlyphSize: CGFloat = 18
-    /// The loading spinner's backing square, its corners, and the spinner's scale inside it.
-    static let loadingBackdropSize: CGFloat = 56
-    static let loadingBackdropRadius: CGFloat = 14
+    /// The loading spinner's scale over the artwork, and the blur of its shadow.
     static let loadingSpinnerScale: CGFloat = 1.2
+    static let loadingSpinnerShadowRadius: CGFloat = 3
 }
 
 /// Press feedback of `_SeekButton`: `AnimatedScale` to 0.75, 100 ms easeOut.
@@ -80,8 +80,12 @@ struct PlayerPressScaleStyle: ButtonStyle {
 }
 
 /// `PlayPauseIconFilled`'s disc: white circle, dark `play_arrow_rounded` /
-/// `pause_rounded`, glyph swap scales over 200 ms easeInOut, dimmed to 40%
-/// while the track is loading (`icons.dart`).
+/// `pause_rounded`, glyph swap scales over 200 ms easeInOut (`icons.dart`).
+///
+/// `isPlaying` is the listener's INTENT (`AudioEngine.intendsToPlay`), so a
+/// tapped song that is still loading shows pause, with a spinning ring inside
+/// the edge while `isLoading` — what Spotify and Apple Music do. It used to be
+/// a play glyph dimmed to 40%, which read as a disabled button.
 struct PlayerPlayPauseDisc: View {
     let isPlaying: Bool
     let isLoading: Bool
@@ -98,10 +102,29 @@ struct PlayerPlayPauseDisc: View {
                 // removed one image before inserting the other, leaving an
                 // empty white disc for a frame on every song change.
                 .contentTransition(.symbolEffect(.replace))
-                .opacity(isLoading ? 0.4 : 1)
+            if isLoading {
+                PlayerLoadingRing()
+                    .padding(3)
+                    .transition(.opacity)
+            }
         }
         .frame(width: diameter, height: diameter)
         .animation(.easeInOut(duration: 0.2), value: isPlaying)
         .animation(.easeInOut(duration: 0.2), value: isLoading)
+    }
+}
+
+/// An indeterminate ring, the play disc's "buffering" state: a quarter arc
+/// turning once a second (`CircularProgressIndicator` on Flutter).
+private struct PlayerLoadingRing: View {
+    @State private var spinning = false
+
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.28)
+            .stroke(PlayerStyle.black, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            .rotationEffect(.degrees(spinning ? 360 : 0))
+            .animation(.linear(duration: 1).repeatForever(autoreverses: false), value: spinning)
+            .onAppear { spinning = true }
     }
 }

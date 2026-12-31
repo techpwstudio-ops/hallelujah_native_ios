@@ -14,7 +14,7 @@ final class RemoteSongRepository: SongRepository {
     }
 
     func fetchSong(id: String) async throws -> Song {
-        let response = try await client.send(.songDetail(id: id))
+        let response = try await client.sendReadSnapshot(.songDetail(id: id))
         guard response.statusCode == 200 else {
             throw SongRepositoryError.unexpectedStatus(response.statusCode)
         }

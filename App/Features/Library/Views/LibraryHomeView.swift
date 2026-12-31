@@ -69,6 +69,11 @@ struct LibraryHomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .creatorFollowDidChange)) { _ in
             Task { await viewModel.silentRefresh() }
         }
+        // Songs added to / removed from a playlist: its collage is rebuilt
+        // server-side a few seconds later, under a new key.
+        .onReceive(NotificationCenter.default.publisher(for: .userPlaylistCoverRebuildExpected)) { _ in
+            viewModel.coverRebuildExpected()
+        }
         .onDisappear { viewModel.stopCoverPoll() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }

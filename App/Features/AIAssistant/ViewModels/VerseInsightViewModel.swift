@@ -48,7 +48,7 @@ final class VerseInsightViewModel {
             conversationID = conversation.id
             let viewModel = AIChatViewModel(conversationID: conversation.id, container: container)
             chatViewModel = viewModel
-            await viewModel.sendMessage(payload: AISendPayload(message: request.prompt, attachments: []))
+            await viewModel.sendMessage(payload: AISendPayload(message: request.prompt, attachments: [], appActions: false))
         } catch let createError {
             logger.warning("verse insight ask failed: \(createError)")
             // `AppErrorParser.parse(e)`: empty (cancelled) shows nothing.

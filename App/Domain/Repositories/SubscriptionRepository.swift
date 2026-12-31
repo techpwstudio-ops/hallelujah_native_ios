@@ -1,3 +1,5 @@
+import Foundation
+
 /// Ports the Apple/StoreKit rail of `PaymentService`/`IAPService`
 /// (`lib/services/payment_service.dart`, `lib/services/IAPService.dart`)
 /// against the real `/premium/*` backend contract
@@ -39,4 +41,19 @@ protocol SubscriptionRepository: Sendable {
     /// `PaymentService.cancel` — cancels auto-renew; returns the refreshed
     /// `Membership` (its `subscription` now flagged cancelled).
     func cancelSubscription() async throws -> Membership?
+
+    /// Records that the user opened the App Store's subscription screen
+    /// (`intent`: cancel / upgrade / reactivate / manage). Best effort: never
+    /// throws, never blocks opening the store.
+    func recordManageSubscriptionOpened(store: String, intent: String) async
+
+    /// Sends one batch of client funnel events (`SubscriptionFunnelTracker`),
+    /// already encoded as `{events: [...]}`. Best effort: never throws, and a
+    /// failed send is dropped.
+    func sendSubscriptionEvents(body: Data) async
+}
+
+extension SubscriptionRepository {
+    func recordManageSubscriptionOpened(store: String, intent: String) async {}
+    func sendSubscriptionEvents(body: Data) async {}
 }

@@ -35,11 +35,20 @@ protocol UserPlaylistRepository: Sendable {
     func deletePlaylist(id: String) async throws
     func attachSongs(playlistID: String, songIDs: [String]) async throws
     func detachSongs(playlistID: String, songIDs: [String]) async throws
-    func fetchSongs(playlistID: String, page: Int) async throws -> UserPlaylistSongsPage
+    /// `sort` is the Sort menu's server value (`UserPlaylistSort.queryValue`);
+    /// nil asks for the playlist's own order.
+    func fetchSongs(playlistID: String, page: Int, sort: String?) async throws -> UserPlaylistSongsPage
     /// `UserPlaylistBloc.toggleUserPlaylistVisibility`: returns the updated
     /// playlist (`body['data']`).
     func toggleVisibility(id: String) async throws -> UserPlaylist
     /// `UserPlaylistBloc.toggleFollowUserPlaylist`: returns the server's
     /// `message`, which Dart shows verbatim as the toast.
     func toggleFollow(id: String) async throws -> String
+}
+
+extension UserPlaylistRepository {
+    /// The playlist's own order.
+    func fetchSongs(playlistID: String, page: Int) async throws -> UserPlaylistSongsPage {
+        try await fetchSongs(playlistID: playlistID, page: page, sort: nil)
+    }
 }

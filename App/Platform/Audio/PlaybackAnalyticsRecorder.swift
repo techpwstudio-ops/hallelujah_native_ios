@@ -27,10 +27,9 @@ import UIKit
 ///   2026-10-23, mirrors the Flutter `ai` branch). The loop index rides on
 ///   the new session's START row, so a force-quit mid-loop no longer loses
 ///   it. See `recordLoopRestart` and `docs/IPRS_PLAY_COUNT_PROGRESS.md`.
-/// - Resume-on-launch (reading `last_song_id`/`last_song_position_ms` back
-///   and restoring playback into the UI) isn't built here — see
-///   `AudioEngine.persistPlaybackPosition`'s doc comment for why. Only the
-///   WRITE half (already in `AudioEngine`) ships.
+/// - Resume-on-launch is `QueueController.restoreSavedSession()`: it CUES
+///   the saved song without loading it, and no session starts for a cued
+///   song (`applyEngineChange`), so opening the app is never counted as a play.
 /// - Progress polling sleeps until the next milestone (or the last 15% of
 ///   the track, where repeat-one loops are detected) instead of waking every
 ///   2s for the whole song — see `startProgressPolling`.
@@ -132,7 +131,10 @@ final class PlaybackAnalyticsRecorder {
             endActiveSession()
             wasPaused = false
             lastObservedStatus = status
-            if let song {
+            // A song cued from the last session is not being played: its
+            // session starts when the listener presses play (the engine
+            // reloads it then, and this runs again with `isCued` false).
+            if let song, !engine.isCued {
                 Task { [weak self] in
                     await self?.startSession(for: song)
                 }

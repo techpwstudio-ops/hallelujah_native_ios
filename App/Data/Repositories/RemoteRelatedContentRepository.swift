@@ -78,7 +78,7 @@ final class RemoteRelatedContentRepository: RelatedContentRepository {
     }
 
     func fetchRelated(songId: String, excludeId: String?, limit: Int) async throws -> RelatedContent {
-        let response = try await client.send(.relatedContent(songId: songId, excludeId: excludeId, limit: limit))
+        let response = try await client.sendReadSnapshot(.relatedContent(songId: songId, excludeId: excludeId, limit: limit))
         guard response.statusCode == 200 else {
             throw RelatedContentRepositoryError.unexpectedStatus(response.statusCode)
         }

@@ -344,6 +344,9 @@ struct SongDTO: Decodable, Sendable {
     /// The episode's silent video key (D25: additive and optional). Wrapped like the fields above,
     /// so a value that is not a string drops only itself and the song still decodes.
     let videoFile: LenientValue<String>?
+    /// `true`/`false` from the backend's song-download rule; absent on older
+    /// servers. Lenient: anything unexpected reads as "not told".
+    let downloadable: LenientValue<Bool>?
 
     /// The video's encoded renditions and what the original is (`videoVariants`,
     /// `videoVariantsMeta.source`). Additive and optional like `videoFile`, and wrapped the same way:
@@ -427,7 +430,9 @@ extension SongDTO {
     }
 
     func toDomain() -> Song {
-        Song(
+        let allowed = self.downloadable?.value
+        DownloadPermissionStore.shared.note(songID: id, downloadable: allowed)
+        return Song(
             id: id,
             title: sanitized(title),
             description: sanitized(description),
@@ -489,7 +494,8 @@ extension SongDTO {
             episodeTimeline: resolvedEpisodeTimeline,
             videoFile: sanitized(videoFile?.value),
             videoVariants: sanitized(videoVariants?.value),
-            videoSource: videoVariantsMeta?.value?.source?.value?.toDomain()
+            videoSource: videoVariantsMeta?.value?.source?.value?.toDomain(),
+            downloadable: allowed
         )
     }
 }

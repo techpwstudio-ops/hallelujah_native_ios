@@ -59,6 +59,15 @@ final class RemoteSubscriptionRepository: SubscriptionRepository {
         }
         return try JSONDecoder().decode(PaymentVerifyResponse.self, from: response.data).data
     }
+
+    func recordManageSubscriptionOpened(store: String, intent: String) async {
+        guard let body = try? JSONEncoder().encode(["store": store, "intent": intent]) else { return }
+        _ = try? await client.send(.manageSubscriptionOpened, body: body, silent: true)
+    }
+
+    func sendSubscriptionEvents(body: Data) async {
+        _ = try? await client.send(.subscriptionEvents, body: body, silent: true)
+    }
 }
 
 /// `_verifyCore`'s request body (`payment_service.dart`):

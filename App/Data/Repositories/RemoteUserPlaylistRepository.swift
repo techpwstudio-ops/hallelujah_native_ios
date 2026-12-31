@@ -73,6 +73,10 @@ final class RemoteUserPlaylistRepository: UserPlaylistRepository {
         guard response.statusCode == 200 || response.statusCode == 401 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }
+        // The 401 no-op attached nothing, so no new cover is coming.
+        if response.statusCode == 200 {
+            await Self.expectCoverRebuild(playlistID: playlistID, responseData: response.data)
+        }
     }
 
     func detachSongs(playlistID: String, songIDs: [String]) async throws {
@@ -81,10 +85,25 @@ final class RemoteUserPlaylistRepository: UserPlaylistRepository {
         guard response.statusCode == 200 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }
+        await Self.expectCoverRebuild(playlistID: playlistID, responseData: response.data)
     }
 
-    func fetchSongs(playlistID: String, page: Int) async throws -> UserPlaylistSongsPage {
-        let response = try await client.sendReadSnapshot(.userPlaylistSongs(playlistId: playlistID, page: page), snapshot: page == 1)
+    /// Attach / detach answer before the server rebuilds the collage, with the
+    /// playlist's OLD cover in `playlist.image`. Hand that to
+    /// `PlaylistCoverWatch`, so the screens showing this playlist keep
+    /// re-checking until the new cover lands instead of relying on the
+    /// best-effort silent push alone.
+    private static func expectCoverRebuild(playlistID: String, responseData: Data) async {
+        let json = (try? JSONSerialization.jsonObject(with: responseData)) as? [String: Any]
+        let playlist = json?["playlist"] as? [String: Any]
+        let staleImage = playlist?["image"] as? String
+        await MainActor.run {
+            PlaylistCoverWatch.shared.expectRebuild(playlistID: playlistID, staleImage: staleImage)
+        }
+    }
+
+    func fetchSongs(playlistID: String, page: Int, sort: String?) async throws -> UserPlaylistSongsPage {
+        let response = try await client.sendReadSnapshot(.userPlaylistSongs(playlistId: playlistID, page: page, sort: sort), snapshot: page == 1)
         guard response.statusCode == 200 else {
             throw UserPlaylistRepositoryError.unexpectedStatus(response.statusCode)
         }

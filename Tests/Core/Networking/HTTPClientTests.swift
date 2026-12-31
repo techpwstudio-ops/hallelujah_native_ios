@@ -152,4 +152,79 @@ struct HTTPClientTests {
         }
         #expect(tokenStore.load() == nil)
     }
+    /// The server's "token expired" answer is a 403 with
+    /// `code: "auth_token_expired"`; it gets the same one refresh and one
+    /// replay a 401 does.
+    @Test func a403MarkedExpiredRefreshesOnceAndReplays() async throws {
+        let tokenStore = InMemoryTokenStore()
+        try tokenStore.save(AuthTokens(
+            accessToken: "old-access",
+            refreshToken: "refresh-1",
+            accessTokenExpiry: .distantFuture,
+            refreshTokenExpiry: .distantFuture
+        ))
+
+        let originalCallCount = AttemptCounter()
+        let refreshCallCount = AttemptCounter()
+        let mockSession = MockURLProtocol.makeSession { request in
+            if request.url?.path.hasSuffix("/auth/token/refresh") == true {
+                refreshCallCount.increment()
+                let json = #"{"token":"new-access","refreshToken":"new-refresh","accessTokenExpiry":"2099-01-01T00:00:00Z","refreshTokenExpiry":"2099-01-01T00:00:00Z"}"#
+                let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                return (response, Data(json.utf8))
+            }
+            let first = originalCallCount.increment() == 1
+            let response = HTTPURLResponse(url: request.url!, statusCode: first ? 403 : 200, httpVersion: nil, headerFields: nil)!
+            let body = first ? #"{"message":"Invalid token","code":"auth_token_expired"}"# : "{}"
+            return (response, Data(body.utf8))
+        }
+
+        let refreshClient = HTTPClient(configuration: .staging, session: mockSession)
+        let session = Session(tokenStore: tokenStore, refreshClient: refreshClient)
+        let authenticatedClient = HTTPClient(configuration: .staging, authProvider: session, session: mockSession)
+
+        let response = try await authenticatedClient.send(.geoCountry)
+
+        #expect(response.statusCode == 200)
+        #expect(originalCallCount.current == 2)
+        #expect(refreshCallCount.current == 1)
+    }
+
+    /// Any other 403 (missing permission, revoked token, an older server
+    /// with no code) is handed back as it always was: no refresh.
+    @Test func aPlain403DoesNotRefresh() {
+        let plain = HTTPResponse(statusCode: 403, data: Data(#"{"message":"Invalid token"}"#.utf8))
+        let revoked = HTTPResponse(statusCode: 403, data: Data(#"{"code":"auth_token_revoked"}"#.utf8))
+        let expired = HTTPResponse(statusCode: 403, data: Data(#"{"code":"auth_token_expired"}"#.utf8))
+        let html = HTTPResponse(statusCode: 403, data: Data("<html>Forbidden</html>".utf8))
+        #expect(!HTTPClient.isExpiredTokenRefusal(plain))
+        #expect(!HTTPClient.isExpiredTokenRefusal(revoked))
+        #expect(!HTTPClient.isExpiredTokenRefusal(html))
+        #expect(HTTPClient.isExpiredTokenRefusal(expired))
+    }
+
+    /// A 403 from something in front of the API (a firewall, a CDN) on the
+    /// refresh call keeps the tokens; only the server's 401 ends the session.
+    @Test func a403FromTheRefreshCallKeepsTheSession() async throws {
+        let tokenStore = InMemoryTokenStore()
+        try tokenStore.save(AuthTokens(
+            accessToken: "old-access",
+            refreshToken: "refresh-1",
+            accessTokenExpiry: .distantPast,
+            refreshTokenExpiry: .distantFuture
+        ))
+
+        let mockSession = MockURLProtocol.makeSession { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil, headerFields: nil)!
+            return (response, Data("<html>Forbidden</html>".utf8))
+        }
+
+        let refreshClient = HTTPClient(configuration: .staging, session: mockSession)
+        let session = Session(tokenStore: tokenStore, refreshClient: refreshClient)
+
+        await #expect(throws: (any Error).self) {
+            try await session.refreshIfNeeded()
+        }
+        #expect(tokenStore.load() != nil)
+    }
 }

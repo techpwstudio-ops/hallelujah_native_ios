@@ -19,6 +19,11 @@ import Foundation
 /// content people most expect to see offline and the OS may purge Caches under
 /// storage pressure. Excluded from iCloud backup. Wiped on sign-out by
 /// `SessionTeardown` - it is per-account data.
+///
+/// **"Has this changed?"** The server's `ETag` for a copy is kept beside it
+/// (`<name>.etag`); the next request for the same list sends it as
+/// `If-None-Match`, and a `304` (no body) is answered from the copy. Express
+/// sets a weak `ETag` on every JSON reply. Same as the Flutter app.
 enum ResponseSnapshotStore {
     /// Snapshots older than this are ignored: a month-old library is
     /// misleading more than useful.
@@ -46,12 +51,42 @@ enum ResponseSnapshotStore {
         return directory?.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined())
     }
 
-    static func store(_ data: Data, for key: String) {
+    private static let etagSuffix = ".etag"
+
+    /// The tag is removed first and written only after the body, so a tag
+    /// never describes a body other than the one beside it.
+    static func store(_ data: Data, for key: String, etag: String? = nil) {
         lock.lock()
         defer { lock.unlock() }
         guard let file = file(for: key) else { return }
+        let tag = file.appendingPathExtension(String(etagSuffix.dropFirst()))
+        try? FileManager.default.removeItem(at: tag)
         try? data.write(to: file, options: .atomic)
+        if let etag, !etag.isEmpty {
+            try? Data(etag.utf8).write(to: tag, options: .atomic)
+        }
         trimIfNeeded()
+    }
+
+    /// The server's `ETag` for the saved copy of `key`, or nil.
+    static func etag(for key: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let file = file(for: key),
+              FileManager.default.fileExists(atPath: file.path),
+              let data = try? Data(contentsOf: file.appendingPathExtension(String(etagSuffix.dropFirst())))
+        else { return nil }
+        let value = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty ? nil : value
+    }
+
+    /// The server confirmed the copy is current (`304`): it counts as fresh
+    /// from now, for `maxAge` and for the slow-network rule.
+    static func touch(_ key: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let file = file(for: key) else { return }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
     }
 
     /// `notBefore` also rejects a copy saved before that moment. The
@@ -79,11 +114,12 @@ enum ResponseSnapshotStore {
     /// Oldest files first, once past `maxFiles`. Called under `lock`.
     private static func trimIfNeeded() {
         guard let directory,
-              let files = try? FileManager.default.contentsOfDirectory(
+              let all = try? FileManager.default.contentsOfDirectory(
                 at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
-              ),
-              files.count > maxFiles
+              )
         else { return }
+        let files = all.filter { !$0.lastPathComponent.hasSuffix(etagSuffix) }
+        guard files.count > maxFiles else { return }
         let dated = files.map { url -> (URL, Date) in
             let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate ?? .distantPast
@@ -91,6 +127,7 @@ enum ResponseSnapshotStore {
         }.sorted { $0.1 < $1.1 }
         for (url, _) in dated.prefix(files.count - maxFiles) {
             try? FileManager.default.removeItem(at: url)
+            try? FileManager.default.removeItem(at: url.appendingPathExtension(String(etagSuffix.dropFirst())))
         }
     }
 }
@@ -166,10 +203,25 @@ extension HTTPClient {
         // Silent: when the copy answers instead, a "no connection" toast over a
         // working screen would be the only thing wrong with it. Toasts for the
         // reply the caller actually receives are raised below.
+        // "Has this changed?": with a saved copy, send its ETag; a 304 costs
+        // no body and the copy answers.
+        let etag = ResponseSnapshotStore.etag(for: key)
         let live = Task { () throws -> HTTPResponse in
-            let response = try await self.send(endpoint, silent: true)
+            let response = try await self.send(
+                endpoint,
+                silent: true,
+                extraHeaders: etag.map { ["If-None-Match": $0] } ?? [:]
+            )
+            if response.statusCode == 304 {
+                if let cached = ResponseSnapshotStore.data(for: key) {
+                    ResponseSnapshotStore.touch(key)
+                    return HTTPResponse(statusCode: 200, data: cached, etag: response.etag)
+                }
+                // The copy went missing between the two reads: ask in full.
+                return try await self.send(endpoint, silent: true)
+            }
             if response.statusCode == 200 {
-                ResponseSnapshotStore.store(response.data, for: key)
+                ResponseSnapshotStore.store(response.data, for: key, etag: response.etag)
             }
             return response
         }

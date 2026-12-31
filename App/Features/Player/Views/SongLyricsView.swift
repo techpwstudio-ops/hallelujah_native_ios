@@ -106,10 +106,10 @@ struct SongLyricsView: View {
                     EpisodeSkipButton(engine: engine, direction: .back)
                 }
                 Button {
-                    if engine.status == .playing { engine.pause() } else { engine.resume() }
+                    engine.togglePlayPause()
                 } label: {
                     PlayerPlayPauseDisc(
-                        isPlaying: engine.status == .playing,
+                        isPlaying: engine.intendsToPlay,
                         isLoading: engine.status == .loading,
                         diameter: 48,
                         glyphSize: 32

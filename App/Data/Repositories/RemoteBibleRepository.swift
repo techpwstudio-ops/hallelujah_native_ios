@@ -16,7 +16,7 @@ final class RemoteBibleRepository: BibleRepository {
     }
 
     func fetchInit() async throws -> BibleInitResult {
-        let response = try await client.send(.bibleInit)
+        let response = try await client.sendReadSnapshot(.bibleInit)
         guard response.statusCode == 200 else {
             throw BibleRepositoryError.unexpectedStatus(response.statusCode)
         }

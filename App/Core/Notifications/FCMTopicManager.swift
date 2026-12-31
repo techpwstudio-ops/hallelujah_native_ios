@@ -44,6 +44,9 @@ final class FCMTopicManager {
         await setUserSpecificTopics()
         await subscribeVerseOfDay()
         await subscribe(to: "song_updates")
+        // App-wide config signals, e.g. `app.cdn.changed` (backend
+        // docs/features/cdn-switching.md).
+        await subscribe(to: "app-config")
         await syncLanguageScopedTopics()
         if isDevelopment {
             await subscribe(to: "debug")

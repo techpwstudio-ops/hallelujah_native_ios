@@ -8,8 +8,11 @@ struct VideoQualityConditions: Sendable, Equatable {
     var connection: ConnectionType?
     var isLowBattery = false
     var isLowPowerMode = false
+    /// The signal is weak: Low Data Mode is on, or the audio has already been pushed down to
+    /// `lite`/`low` by stalls or the connection hint. Auto then drops to 360p, even on Wi-Fi.
+    var isWeakNetwork = false
 
-    /// Auto stays at the smallest picture: on mobile data (or any connection that is not known to be
+    /// Auto stays at 480p or below: on mobile data (or any connection that is not known to be
     /// Wi-Fi or ethernet), offline, on a low battery, or in Low Power Mode.
     var isConstrained: Bool {
         if isLowBattery || isLowPowerMode { return true }
@@ -60,14 +63,17 @@ struct VideoQualitySelector: Sendable {
     private let connectivityType: any ConnectivityTypeProviding
     private let lowPowerMode: any LowPowerModeProviding
     private let capability: VideoDecodeCapability
+    private let weakNetwork: @Sendable () -> Bool
 
     init(
         keyValueStore: any KeyValueStoring,
         batteryMonitor: any BatteryLevelMonitoring,
         connectivityType: any ConnectivityTypeProviding,
         lowPowerMode: any LowPowerModeProviding,
-        capability: VideoDecodeCapability
+        capability: VideoDecodeCapability,
+        weakNetwork: @escaping @Sendable () -> Bool = { VideoQualitySelector.liveWeakNetwork() }
     ) {
+        self.weakNetwork = weakNetwork
         self.keyValueStore = keyValueStore
         self.batteryMonitor = batteryMonitor
         self.connectivityType = connectivityType
@@ -95,8 +101,14 @@ struct VideoQualitySelector: Sendable {
         return await VideoQualityConditions(
             connection: connection,
             isLowBattery: lowBattery,
-            isLowPowerMode: lowPower
+            isLowPowerMode: lowPower,
+            isWeakNetwork: weakNetwork()
         )
+    }
+
+    /// Low Data Mode, or the audio cap already at `lite`/`low`.
+    static func liveWeakNetwork() -> Bool {
+        ConnectionHintObserver.shared.saveData || NetworkQualityMonitor.shared.cap() <= .low
     }
 
     // MARK: Renditions
@@ -132,7 +144,8 @@ struct VideoQualitySelector: Sendable {
     ///   not be able to decode it, but nothing else exists, and the player gives up cleanly on a file
     ///   that will not open.
     /// - Auto: on Wi-Fi the highest rung up to 1080p (never the original, which can be 4K); when
-    ///   constrained the lowest rung.
+    ///   constrained the best rung up to 480p; on a weak network the best up to 360p. With nothing
+    ///   that low, the lowest rung.
     /// - An explicit choice: that quality, or the next lower one the song has. Original, when this
     ///   device cannot play it, becomes the best rung. A choice lower than every rung gets the lowest.
     static func choose(
@@ -149,10 +162,13 @@ struct VideoQualitySelector: Sendable {
 
         switch preference {
         case .auto:
-            return choice(conditions.isConstrained ? lowest : highest)
+            let ceiling: VideoQuality = conditions.isWeakNetwork
+                ? .p360
+                : (conditions.isConstrained ? .p480 : .p1080)
+            return choice(rungs.last { $0 <= ceiling } ?? lowest)
         case .original:
             return renditions.offersOriginal ? .original : choice(highest)
-        case .p480, .p720, .p1080:
+        case .p360, .p480, .p720, .p1080:
             let best = rungs.last { $0 <= preference } ?? lowest
             return choice(best)
         }

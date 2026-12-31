@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 
 /// Ports `SubscriptionPlansPage` (`lib/views/subscription/plans_screen.dart`)
@@ -14,6 +15,19 @@ struct SubscriptionPlansView: View {
     @Environment(\.openURL) private var openURL
     @State private var showSuccessSheet = false
     @State private var cancelStep: CancelStep?
+    /// StoreKit's own manage-subscriptions sheet, shown in the app instead of
+    /// sending the user out to the App Store, so the return is a dismiss we see.
+    @State private var showManageSubscriptions = false
+    /// Set when the store screen was opened by URL (non-Apple providers): the
+    /// next return to `.active` is the user coming back from it.
+    @State private var storeReturnPending = false
+    @State private var cancelInFlight = false
+    /// The in-app cancel just ended a Razorpay free trial (captured before the
+    /// call: afterwards there is no subscription left to ask).
+    @State private var cancelEndedTrial = false
+    /// "Cancel Plan" on a plan paid through Google Play.
+    @State private var googlePlayCancelURL: URL?
+    @Environment(\.scenePhase) private var scenePhase
 
     /// `showCancelPlanSheet` → `showConfirmCancelSheet` → `showCancelledSheet`.
     fileprivate enum CancelStep: Identifiable {
@@ -26,12 +40,62 @@ struct SubscriptionPlansView: View {
             .parityScaffold()
             .parityNavTitle { PlansAppBarTitle() }
             .task { await viewModel.load() }
+            .onAppear { viewModel.paywallAppeared() }
+            .onDisappear { viewModel.paywallDisappeared() }
             .parityFitSheet(isPresented: $showSuccessSheet, dismissible: false) {
                 SubscribedSuccessSheet { showSuccessSheet = false }
             }
             .parityFitSheet(item: $cancelStep) { step in
                 cancelSheet(step)
             }
+            .manageSubscriptionsSheet(isPresented: $showManageSubscriptions)
+            .alert(
+                "Subscribed with Google Play",
+                isPresented: Binding(
+                    get: { googlePlayCancelURL != nil },
+                    set: { if !$0 { googlePlayCancelURL = nil } }
+                ),
+                presenting: googlePlayCancelURL
+            ) { url in
+                Button("Open Google Play") { openStoreManage(url, intent: "cancel") }
+                Button("OK", role: .cancel) {}
+            } message: { _ in
+                Text("You pay for this plan through Google Play, so only Google Play can cancel it. On your Android phone open Play Store, tap your profile, then Payments & subscriptions › Subscriptions. Or sign in at play.google.com with the same Google account. You keep Premium until the end of the period you paid for.")
+            }
+            .onChange(of: showManageSubscriptions) { wasShowing, isShowing in
+                if wasShowing && !isShowing { Task { await handleStoreReturn() } }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                if storeReturnPending {
+                    storeReturnPending = false
+                    Task { await handleStoreReturn() }
+                } else {
+                    Task { await viewModel.syncMembership() }
+                }
+            }
+    }
+
+    /// Opens the store's subscription screen for an Apple- or Google-managed
+    /// plan and remembers the plan, so the return can say what changed.
+    private func openStoreManage(_ url: URL, intent: String) {
+        viewModel.willOpenStore(intent: intent)
+        if viewModel.subscription?.providerName?.uppercased() == "APPLE" {
+            showManageSubscriptions = true
+        } else {
+            storeReturnPending = true
+            openURL(url)
+        }
+    }
+
+    private func handleStoreReturn() async {
+        switch await viewModel.checkAfterStore() {
+        case .cancelled:
+            cancelEndedTrial = false
+            cancelStep = .done
+        case .changed: showSuccessSheet = true
+        case nil: break
+        }
     }
 
     @ViewBuilder
@@ -156,7 +220,7 @@ struct SubscriptionPlansView: View {
                                     if !wasPremium && viewModel.isPremiumUser { showSuccessSheet = true }
                                 }
                             case let .openManageSubscriptions(url):
-                                openURL(url)
+                                openStoreManage(url, intent: viewModel.isCancelled ? "reactivate" : "upgrade")
                             case .disabled:
                                 break
                             }
@@ -182,11 +246,11 @@ struct SubscriptionPlansView: View {
         Button {
             switch viewModel.cancelAction {
             case let .openManageSubscriptions(url):
-                openURL(url)
+                openStoreManage(url, intent: "cancel")
             case .showCancelSheet:
                 cancelStep = .ask
-            case .unsupported:
-                break
+            case let .explainGooglePlay(url):
+                googlePlayCancelURL = url
             }
         } label: {
             Text("Cancel Plan")
@@ -213,22 +277,32 @@ extension SubscriptionPlansView {
         case .ask:
             CancelPlanSheet(
                 endDate: endDate,
+                freeTrial: viewModel.subscription?.freeTrial == true,
                 onKeep: { cancelStep = nil },
                 onCancelSubscription: { cancelStep = .confirm }
             )
         case .confirm:
             ConfirmCancelSheet(
                 endDate: endDate,
+                freeTrial: viewModel.subscription?.freeTrial == true,
                 onKeep: { cancelStep = nil },
                 onCancelSubscription: {
+                    // A second tap while the first is in flight used to send a
+                    // second cancel; its "already cancelled" 400 then closed the
+                    // confirmation the first one had just opened.
+                    guard !cancelInFlight else { return }
+                    cancelInFlight = true
+                    cancelEndedTrial = viewModel.subscription?.freeTrial == true
                     Task {
                         cancelStep = await viewModel.cancelSubscription() ? .done : nil
+                        cancelInFlight = false
                     }
                 }
             )
         case .done:
             SubscriptionCancelledSheet(
                 endDate: endDate,
+                trialEnded: cancelEndedTrial,
                 onContinueListening: { cancelStep = nil },
                 onReactivate: { cancelStep = nil }
             )

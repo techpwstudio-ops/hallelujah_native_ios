@@ -77,9 +77,18 @@ final class QueueController {
     private let engine: AudioEngine
     private let keyValueStore: any KeyValueStoring
 
-    init(engine: AudioEngine, keyValueStore: any KeyValueStoring) {
+    // Relaunch restore (`restoreSavedSession`).
+    private let sessionStore: PlaybackSessionStore
+    @ObservationIgnored private var pendingSessionSave: Task<Void, Never>?
+    @ObservationIgnored private var didAttemptRestore = false
+    /// A restore must not be written straight back over itself, nor a cleared
+    /// queue saved as "nothing" by a save that was already pending.
+    @ObservationIgnored private var sessionSaveSuspended = false
+
+    init(engine: AudioEngine, keyValueStore: any KeyValueStoring, sessionStore: PlaybackSessionStore = PlaybackSessionStore()) {
         self.engine = engine
         self.keyValueStore = keyValueStore
+        self.sessionStore = sessionStore
 
         if let stored = keyValueStore.string(forKey: Self.repeatModeKey), let restored = RepeatMode(rawValue: stored) {
             repeatMode = restored
@@ -89,6 +98,7 @@ final class QueueController {
             await self?.handleQueueExhausted()
         }
         trackEngineSong()
+        trackQueueForSaving()
         // `isShuffled` is deliberately NOT restored from anywhere — always
         // starts `false`, matching `_onInit`'s explicit reset
         // (`bloc.dart:368-373`: "inheriting it silently from a session days
@@ -193,16 +203,148 @@ final class QueueController {
     }
 
     /// `StopPlayerEvent` — drops the queue and tears playback down, leaving
-    /// the app as if nothing had been played this session.
-    func clear() {
+    /// the app as if nothing had been played this session. The saved session
+    /// goes too (sign-out, an explicit Stop, a reported song), unless
+    /// `keepSavedSession`: the sleep timer stops the music but the listener
+    /// still expects to find the song where they fell asleep next time.
+    func clear(keepSavedSession: Bool = false) {
+        pendingSessionSave?.cancel()
+        pendingSessionSave = nil
+        sessionSaveSuspended = true
+        defer { sessionSaveSuspended = false }
         queue = nil
         unshuffledSongs = nil
         queueHistory.removeAll()
         preparedHandoff = nil
         prewarmedFor = nil
         engine.stop()
+        if !keepSavedSession {
+            sessionStore.remove()
+            engine.forgetSavedPlaybackPosition()
+        }
         // `RelatedContentService.instance.clear()` on stop.
         DependencyContainer.current.resolveIfRegistered(RelatedContentService.self)?.clear()
+    }
+
+    // MARK: - Relaunch restore
+
+    /// Saves the queue a second after it last changed (a burst of changes
+    /// writes once). Re-arms itself, like `trackEngineSong`.
+    private func trackQueueForSaving() {
+        withObservationTracking {
+            _ = queue
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                if !self.sessionSaveSuspended { self.scheduleSessionSave() }
+                self.trackQueueForSaving()
+            }
+        }
+    }
+
+    private func scheduleSessionSave() {
+        pendingSessionSave?.cancel()
+        pendingSessionSave = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            await self?.saveSessionNow()
+        }
+    }
+
+    /// Writes the queue now: the app going to the background, where a
+    /// pending one-second save might never get to run.
+    func saveSessionNow() async {
+        pendingSessionSave?.cancel()
+        pendingSessionSave = nil
+        guard !sessionSaveSuspended else { return }
+        syncIndexToEngine()
+        // Nothing queued is not saved as an empty session: `clear()` is the
+        // only thing that forgets one, deliberately.
+        guard let current = queue, let currentSongID = current.currentSong?.id else { return }
+        // Saved in the order the listener chose: shuffle is not restored
+        // (see `init`), so a shuffled order coming back under a shuffle
+        // button that reads "off" would look like the playlist came back wrong.
+        let ordered = unshuffledSongs.flatMap { $0.count == current.songs.count ? $0 : nil } ?? current.songs
+        let orderedIndex = ordered.firstIndex(where: { $0.id == currentSongID }) ?? current.currentIndex
+        let window = PlaybackSessionStore.window(of: ordered, currentIndex: orderedIndex)
+        let session = SavedPlaybackSession(
+            version: SavedPlaybackSession.currentVersion,
+            songs: window.songs.map(SavedQueueSong.init(song:)),
+            currentIndex: window.currentIndex,
+            sourceType: current.source.playerType,
+            sourceID: current.source.id,
+            sourceTitle: current.source.title,
+            savedAt: Date()
+        )
+        await sessionStore.save(session)
+    }
+
+    /// Brings back the queue from the last time the app was open: the same
+    /// song, PAUSED at the same position (Spotify / Apple Music behaviour, so
+    /// opening the app never starts sound on its own). Shown at once from the
+    /// saved copy, offline included; then the current song is re-checked with
+    /// the server. One that is gone (deleted, unpublished, not offered in this
+    /// country: all a 404) is dropped and the next one cued instead; any other
+    /// failure (offline, a 5xx) keeps it, and a downloaded song still plays.
+    /// Once per launch, and only into an idle player.
+    func restoreSavedSession() async {
+        guard !didAttemptRestore else { return }
+        didAttemptRestore = true
+        guard queue == nil, engine.currentSong == nil, let saved = sessionStore.load() else { return }
+
+        let songs = saved.songs.map(\.asSong)
+        let index = saved.currentIndex
+        let song = songs[index]
+        var position = engine.savedPlaybackPosition(for: song.id) ?? 0
+        // Saved in the last seconds of the song: start it over rather than
+        // cue a song that ends the moment it is played.
+        if let duration = song.duration, duration > 0, position >= TimeInterval(duration) - 5 { position = 0 }
+
+        sessionSaveSuspended = true
+        queue = PlaybackQueue(
+            songs: songs,
+            currentIndex: index,
+            source: QueueAttribution(playerType: saved.sourceType, id: saved.sourceID, title: saved.sourceTitle)
+        )
+        engine.cue(queue: songs, startAt: index, position: position)
+        // The observation hop that would save this runs after this returns.
+        Task { @MainActor [weak self] in self?.sessionSaveSuspended = false }
+
+        await verifyCuedSong(song.id)
+    }
+
+    private func verifyCuedSong(_ songID: String) async {
+        guard let repository = DependencyContainer.current.resolveIfRegistered((any SongRepository).self) else { return }
+        do {
+            let fresh = try await repository.fetchSong(id: songID)
+            guard engine.isCued, engine.currentSong?.id == songID, var current = queue,
+                  current.currentSong?.id == songID
+            else { return }
+            current.songs[current.currentIndex] = fresh
+            queue = current
+            engine.replaceCuedSong(fresh)
+        } catch SongRepositoryError.unexpectedStatus(404) {
+            dropUnavailableCuedSong(songID)
+        } catch {
+            // Offline or a server hiccup: keep it. Playing it reports its own
+            // failure, the same as any song that can't be reached.
+        }
+    }
+
+    private func dropUnavailableCuedSong(_ songID: String) {
+        guard engine.isCued, engine.currentSong?.id == songID, var current = queue else { return }
+        current.songs.removeAll { $0.id == songID }
+        guard !current.songs.isEmpty else {
+            clear()
+            return
+        }
+        current.currentIndex = min(current.currentIndex, current.songs.count - 1)
+        queue = current
+        Task { await engine.adoptQueue(current.songs, currentIndex: current.currentIndex) }
+        // The next song gets the same check.
+        if let next = current.currentSong?.id {
+            Task { await verifyCuedSong(next) }
+        }
     }
 
     // MARK: - Shuffle

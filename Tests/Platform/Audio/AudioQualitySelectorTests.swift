@@ -1,3 +1,4 @@
+import CoreTelephony
 import Foundation
 import Testing
 @testable import Hallelujah
@@ -121,6 +122,41 @@ struct NetworkQualityMonitorTests {
         #expect(NetworkQualityMonitor.cap(forKbps: 250) == .low)
         #expect(NetworkQualityMonitor.cap(forKbps: 400) == .standard)
         #expect(NetworkQualityMonitor.cap(forKbps: 2_000) == .high)
+    }
+
+    @Test func aStallDropsOneRungBelowWhatWasPlaying() {
+        // Default Standard listener: the first stall must reach Data Saver.
+        let monitor = NetworkQualityMonitor()
+        monitor.recordStall(playing: .standard, now: t0)
+        #expect(monitor.cap(now: t0) == .low)
+    }
+
+    @Test func connectionHintCapsAndLiftsAtOnce() {
+        let monitor = NetworkQualityMonitor()
+        monitor.setConnectionHint(.low, now: t0)
+        #expect(monitor.cap(now: t0) == .low)
+        monitor.setConnectionHint(.high, now: t0)
+        #expect(monitor.cap(now: t0) == .high)
+    }
+
+    @Test func aManualChoiceWipesPlayerEvidenceButNotTheHint() {
+        let monitor = NetworkQualityMonitor()
+        monitor.recordStall(playing: .standard, now: t0)
+        monitor.userChoseQuality()
+        #expect(monitor.cap(now: t0) == .high)
+        monitor.setConnectionHint(.low, now: t0)
+        monitor.userChoseQuality()
+        #expect(monitor.cap(now: t0) == .low)
+    }
+
+    @Test func hintRules() {
+        #expect(NetworkQualityMonitor.hintCap(isConstrained: false, isCellular: false, radio: nil) == .high)
+        #expect(NetworkQualityMonitor.hintCap(isConstrained: true, isCellular: false, radio: nil) == .low)
+        #expect(NetworkQualityMonitor.hintCap(isConstrained: false, isCellular: true, radio: CTRadioAccessTechnologyEdge) == .lite)
+        #expect(NetworkQualityMonitor.hintCap(isConstrained: false, isCellular: true, radio: CTRadioAccessTechnologyHSDPA) == .low)
+        #expect(NetworkQualityMonitor.hintCap(isConstrained: false, isCellular: true, radio: CTRadioAccessTechnologyLTE) == .high)
+        // On Wi-Fi the radio still reports, and must be ignored.
+        #expect(NetworkQualityMonitor.hintCap(isConstrained: false, isCellular: false, radio: CTRadioAccessTechnologyEdge) == .high)
     }
 }
 

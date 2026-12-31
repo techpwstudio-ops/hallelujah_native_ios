@@ -87,6 +87,19 @@ final class SubscriptionPlansViewModel {
     func selectPlan(_ plan: SubscriptionPlan) {
         guard selectedPlanID != plan.id else { return }
         selectedPlanID = plan.id
+        SubscriptionFunnelTracker.shared.track(.planSelected, plan: .init(plan))
+    }
+
+    // MARK: - Funnel events (`SubscriptionFunnelTracker`)
+
+    /// The screen appeared: one funnel per visit. The plan list may not have
+    /// loaded yet, so `paywall_viewed` carries no plan.
+    func paywallAppeared() {
+        SubscriptionFunnelTracker.shared.paywallOpened()
+    }
+
+    func paywallDisappeared() {
+        SubscriptionFunnelTracker.shared.paywallClosed()
     }
 
     // MARK: - Derived state — pure, mirrors `plans_screen.dart`'s build-time derivations
@@ -191,26 +204,37 @@ final class SubscriptionPlansViewModel {
         /// RAZORPAY/`showCancelPlanSheet`: confirm in-app, then
         /// `cancelSubscription()`.
         case showCancelSheet
-        /// The GOOGLE branch — no Play Store link on this build.
-        case unsupported
+        /// Paid through Google Play (on an Android phone). Neither this app
+        /// nor our server can cancel it: only Google can. Say so and offer
+        /// Play's subscriptions page in Safari. This used to be a Cancel Plan
+        /// button that did nothing at all when tapped.
+        case explainGooglePlay(URL)
     }
 
-    var cancelAction: CancelAction {
-        switch subscription?.providerName?.uppercased() {
-        case "APPLE": .openManageSubscriptions(Self.appleManageSubscriptionURL)
-        case "GOOGLE": .unsupported
+    static let googleManageSubscriptionURL = URL(string: "https://play.google.com/store/account/subscriptions")!
+
+    /// Where "Cancel Plan" sends the user, by the rail they PAID with — not
+    /// the device they are on.
+    static func cancelAction(forProvider provider: String?) -> CancelAction {
+        switch provider?.trimmingCharacters(in: .whitespaces).uppercased() {
+        case "APPLE": .openManageSubscriptions(appleManageSubscriptionURL)
+        case "GOOGLE": .explainGooglePlay(googleManageSubscriptionURL)
         default: .showCancelSheet
         }
     }
+
+    var cancelAction: CancelAction { Self.cancelAction(forProvider: subscription?.providerName) }
 
     /// `PaymentService.cancel` — `true` once the server accepted it.
     func cancelSubscription() async -> Bool {
         errorMessage = nil
         do {
-            if let membership = try await subscriptionRepository.cancelSubscription() {
-                await membershipStore.setMembership(membership)
-                self.membership = membership
-            }
+            // A 200 with no membership means the cancel ended Premium now (a
+            // Razorpay free trial): clear it, or the app keeps acting premium
+            // until the next /users/me. It used to be skipped when nil.
+            let membership = try await subscriptionRepository.cancelSubscription()
+            await membershipStore.setMembership(membership)
+            self.membership = membership
             return true
         } catch {
             errorMessage = Self.message(for: error)
@@ -250,6 +274,60 @@ final class SubscriptionPlansViewModel {
         } catch {
             errorMessage = Self.message(for: error)
         }
+    }
+
+    // MARK: - Returning from the App Store's subscription screen
+
+    /// What changed while the user was in the store. Cancel / upgrade /
+    /// reactivate for an Apple subscription happen there, and the app used to
+    /// say nothing on return ("no confirmation after cancelling").
+    enum StoreReturnOutcome: Equatable {
+        case cancelled
+        case changed
+    }
+
+    private var subscriptionBeforeStore: Subscription?
+
+    /// Call just before presenting the store's subscription screen.
+    func willOpenStore(intent: String) {
+        subscriptionBeforeStore = subscription
+        let store = subscription?.providerName?.uppercased() ?? "APPLE"
+        let repository = subscriptionRepository
+        Task { await repository.recordManageSubscriptionOpened(store: store, intent: intent) }
+    }
+
+    /// Re-reads `/users/me` a few times (0s, 3s, 8s): the App Store's server
+    /// notification usually reaches our backend within seconds, but not always
+    /// before the user is back. Nil when nothing changed (they only looked).
+    func checkAfterStore() async -> StoreReturnOutcome? {
+        guard let before = subscriptionBeforeStore else { return nil }
+        subscriptionBeforeStore = nil
+        let auth = DependencyContainer.current.resolveIfRegistered((any AuthRepository).self)
+        var outcome: StoreReturnOutcome?
+        for wait in [0, 3, 8] {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            _ = try? await auth?.fetchCurrentUser()
+            membership = await membershipStore.membership
+            outcome = Self.storeChange(from: before, to: subscription)
+            if outcome != nil { break }
+        }
+        return outcome
+    }
+
+    /// Picks up a membership refreshed elsewhere (the app-wide foreground
+    /// refresh): this screen keeps its own copy, which used to go stale.
+    func syncMembership() async {
+        membership = await membershipStore.membership
+    }
+
+    static func storeChange(from before: Subscription, to after: Subscription?) -> StoreReturnOutcome? {
+        guard let after else { return nil }
+        if before.planId != after.planId { return .changed }
+        let wasRenewing = !before.isCanceled && before.autoRenew
+        let isRenewing = !after.isCanceled && after.autoRenew
+        if wasRenewing && !isRenewing { return .cancelled }
+        if !wasRenewing && isRenewing { return .changed }
+        return nil
     }
 
     private static func message(for error: any Error) -> String {

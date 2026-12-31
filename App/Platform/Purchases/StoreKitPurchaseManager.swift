@@ -117,6 +117,33 @@ final class StoreKitPurchaseManager {
         status = .purchasing
         defer { if status == .purchasing { status = .idle } }
 
+        // Funnel events (`SubscriptionFunnelTracker`): best effort, never
+        // change what this method returns or throws.
+        let funnel = SubscriptionFunnelTracker.shared
+        var funnelPlan = SubscriptionFunnelTracker.PlanInfo(plan)
+        var funnelOrderId: String?
+        var reachedVerify = false
+        funnel.track(.checkoutStarted, plan: funnelPlan)
+        do {
+            return try await purchaseTracked(
+                plan: plan,
+                funnelPlan: &funnelPlan,
+                funnelOrderId: &funnelOrderId,
+                reachedVerify: &reachedVerify
+            )
+        } catch {
+            funnel.track(reachedVerify ? .verifyFailed : .paymentFailed, plan: funnelPlan, error: error, orderId: funnelOrderId)
+            throw error
+        }
+    }
+
+    private func purchaseTracked(
+        plan: SubscriptionPlan,
+        funnelPlan: inout SubscriptionFunnelTracker.PlanInfo,
+        funnelOrderId: inout String?,
+        reachedVerify: inout Bool
+    ) async throws -> Membership? {
+        let funnel = SubscriptionFunnelTracker.shared
         guard AppStore.canMakePayments else {
             throw PurchaseError.iapUnavailable
         }
@@ -135,11 +162,18 @@ final class StoreKitPurchaseManager {
             if let message, !message.isEmpty {
                 ToastCenter.shared.show(message)
             }
+            // The server logs the reactivation itself; this only closes the
+            // client's funnel.
+            funnel.track(.paymentSucceeded, plan: funnelPlan, reason: "reactivated_server_side")
             return membership
         }
+        funnelOrderId = order.orderId
         guard let productID = order.providerPlanId else {
             throw PurchaseError.productUnavailable
         }
+        funnelPlan.productId = productID
+        if let price = order.price { funnelPlan.amount = price }
+        if let currency = order.currency { funnelPlan.currency = currency }
         persist(orderID: order.orderId, productID: productID)
 
         let products = try await Product.products(for: [productID])
@@ -147,18 +181,38 @@ final class StoreKitPurchaseManager {
             throw PurchaseError.productUnavailable
         }
 
+        funnel.track(.storeSheetOpened, plan: funnelPlan, orderId: order.orderId)
         let result = try await product.purchase()
         switch result {
         case let .success(verification):
             let transaction = try checkVerified(verification)
+            reachedVerify = true
             let membership = try await finalizePurchase(transaction: transaction, jws: verification.jwsRepresentation, orderId: order.orderId)
             status = .purchased
+            funnel.track(
+                .paymentSucceeded,
+                plan: funnelPlan,
+                orderId: order.orderId,
+                transactionId: String(transaction.originalID),
+                storeEnvironment: Self.storeEnvironment(transaction)
+            )
             return membership
-        case .userCancelled, .pending:
+        case .userCancelled:
+            funnel.track(.paymentCancelled, plan: funnelPlan, reason: "user_cancelled", orderId: order.orderId)
+            return nil
+        case .pending:
+            funnel.track(.paymentPending, plan: funnelPlan, reason: "ask_to_buy_or_sca", orderId: order.orderId)
             return nil
         @unknown default:
+            funnel.track(.paymentFailed, plan: funnelPlan, reason: "unknown_store_result", orderId: order.orderId)
             return nil
         }
+    }
+
+    /// "sandbox" for Xcode / TestFlight / sandbox purchases, else
+    /// "production". Shown by the admin as a Test badge only.
+    private static func storeEnvironment(_ transaction: Transaction) -> String {
+        transaction.environment == .production ? "production" : "sandbox"
     }
 
     /// `IAPService.restore()` → `_iap.restorePurchases()`. `AppStore.sync()`
@@ -171,22 +225,38 @@ final class StoreKitPurchaseManager {
         status = .restoring
         defer { if status == .restoring { status = .idle } }
 
-        try await AppStore.sync()
+        let funnel = SubscriptionFunnelTracker.shared
+        funnel.track(.restoreStarted)
+        do {
+            try await AppStore.sync()
 
-        guard let orderID = pendingOrderID, let productID = pendingProductID else {
-            // Nothing locally remembered to attach a restored transaction
-            // to — see this class's doc comment for why that's a faithful
-            // port of Dart's own limitation, not a gap.
+            guard let orderID = pendingOrderID, let productID = pendingProductID else {
+                // Nothing locally remembered to attach a restored transaction
+                // to — see this class's doc comment for why that's a faithful
+                // port of Dart's own limitation, not a gap.
+                funnel.track(.restoreFailed, reason: "no_pending_order")
+                return nil
+            }
+
+            for await result in Transaction.currentEntitlements {
+                guard let transaction = try? checkVerified(result), transaction.productID == productID else { continue }
+                let membership = try await finalizePurchase(transaction: transaction, jws: result.jwsRepresentation, orderId: orderID)
+                status = .purchased
+                funnel.track(
+                    .restoreSucceeded,
+                    plan: .init(productId: productID),
+                    orderId: orderID,
+                    transactionId: String(transaction.originalID),
+                    storeEnvironment: Self.storeEnvironment(transaction)
+                )
+                return membership
+            }
+            funnel.track(.restoreFailed, plan: .init(productId: productID), reason: "no_matching_entitlement", orderId: orderID)
             return nil
+        } catch {
+            funnel.track(.restoreFailed, error: error)
+            throw error
         }
-
-        for await result in Transaction.currentEntitlements {
-            guard let transaction = try? checkVerified(result), transaction.productID == productID else { continue }
-            let membership = try await finalizePurchase(transaction: transaction, jws: result.jwsRepresentation, orderId: orderID)
-            status = .purchased
-            return membership
-        }
-        return nil
     }
 
     /// The always-on listener (started in `init`, mirroring `IAPService`'s
@@ -202,11 +272,21 @@ final class StoreKitPurchaseManager {
         guard transaction.productID == pendingProductID, let orderID = pendingOrderID else { return }
 
         status = .purchasing
+        let funnelPlan = SubscriptionFunnelTracker.PlanInfo(productId: transaction.productID)
         do {
             _ = try await finalizePurchase(transaction: transaction, jws: result.jwsRepresentation, orderId: orderID)
             status = .purchased
+            SubscriptionFunnelTracker.shared.track(
+                .paymentSucceeded,
+                plan: funnelPlan,
+                reason: "background_update",
+                orderId: orderID,
+                transactionId: String(transaction.originalID),
+                storeEnvironment: Self.storeEnvironment(transaction)
+            )
         } catch {
             status = .idle
+            SubscriptionFunnelTracker.shared.track(.verifyFailed, plan: funnelPlan, reason: "background_update", error: error, orderId: orderID)
             lastBackgroundError = error
             logger.warning("background transaction update failed verification: \(error)")
         }

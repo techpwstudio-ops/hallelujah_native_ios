@@ -21,6 +21,14 @@ struct ContentSearchView: View {
     @Environment(AppNavigationCoordinator.self) private var coordinator
     @Environment(\.appTheme) private var theme
 
+    /// Text to search for as soon as the page opens — Emet's "search for X"
+    /// action (`EmetActionRouter`). nil = the normal empty search page.
+    private let initialQuery: String?
+
+    init(initialQuery: String? = nil) {
+        self.initialQuery = initialQuery
+    }
+
     private static let topAnchor = "content-search-top"
 
     private var trimmedQuery: String {
@@ -56,7 +64,13 @@ struct ContentSearchView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .contentMenu(target: $menuTarget)
-        .onAppear { isFieldFocused = true }
+        .onAppear {
+            if let initialQuery, !initialQuery.isEmpty, viewModel.searchFieldText.isEmpty {
+                viewModel.queryChanged(initialQuery)
+            } else {
+                isFieldFocused = true
+            }
+        }
     }
 
     // MARK: - Search bar
